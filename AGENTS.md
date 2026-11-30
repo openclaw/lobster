@@ -33,3 +33,6 @@ Guidance for coding assistants operating in this repository.
 - For workflow-file commands, prefer environment variables (`LOBSTER_ARG_*`) for untrusted or quoted values.
 - Avoid embedding unsafe user strings directly into shell command text.
 
+## Shared Maintainer Skills
+
+Before Crabbox work, read [shared skill installation](.agents/skills/AGENTS.md).
