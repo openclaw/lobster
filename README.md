@@ -80,6 +80,7 @@ conventional interrupt exit status.
 - Explicit quoted empty arguments are retained by both pipeline `exec` and SDK `exec`. Invocation shims preserve argument punctuation without shell expansion.
 - `where`, `pick`, `head`: data shaping
 - `head --n N` stops reading upstream as soon as N items have been yielded; `--n 0` does not read upstream input.
+- Value options (`head --n`, `groupBy`/`sort`/`dedupe --key`, `map --wrap`/`--unwrap`) given no value or an empty one, for example from an unset workflow arg, fail with `<command> --<option> requires a value` instead of changing the result.
 - `pick` and `map` preserve field names such as `__proto__` as ordinary own data fields.
 - `json`, `table`: renderers
 - `approve`: approval gate (TTY prompt or `--emit` for OpenClaw integration)
@@ -138,6 +139,8 @@ For a manually composed pipeline, pass the signal to
 `ctx.signal` and must cooperate with it to cancel their own work.
 
 ## Workflow files
+
+Relative `template --file` paths resolve against the step or run working directory, matching `exec`. Absolute paths are used unchanged.
 
 Lobster workflow files are meant to read like small scripts:
 

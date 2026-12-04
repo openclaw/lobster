@@ -4,6 +4,10 @@ All notable changes to Lobster will be documented in this file.
 
 ## Unreleased
 
+- Read `template --file` relative to the step or run working directory so workflow steps with `cwd:` find their templates. Thanks @KrasimirKralev. #228
+- Reject missing or empty values for `head --n`, `groupBy`/`sort`/`dedupe --key`, and `map --wrap`/`--unwrap` instead of silently changing results. Thanks @KrasimirKralev. #229
+- Refresh Node 22 typings, Oxfmt, and Oxlint while retaining the two-day cooldown and fast-uri security override.
+
 - Use the shared Crabbox skill for maintainer proof instead of a vendored workflow copy; document installation and preserve repository approval rules.
 
 - Expand repeated date and time tokens in templates, and flatten CRLF table cells before sizing columns. Thanks @Dcastroro.
