@@ -4,15 +4,17 @@ All notable changes to Lobster will be documented in this file.
 
 ## Unreleased
 
+## 2026.12.1 - 2026-12-05
+
+**Highlights:** Resolve workflow templates from the correct working directory, reject malformed options, and render complete help and template output while retaining the fast-uri security override.
+
 - Read `template --file` relative to the step or run working directory so workflow steps with `cwd:` find their templates. Thanks @KrasimirKralev. #228
 - Reject missing or empty values for `head --n`, `groupBy`/`sort`/`dedupe --key`, and `map --wrap`/`--unwrap` instead of silently changing results. Thanks @KrasimirKralev. #229
-- Refresh Node 22 typings, Oxfmt, and Oxlint while retaining the two-day cooldown and fast-uri security override.
-
-- Use the shared Crabbox skill for maintainer proof instead of a vendored workflow copy; document installation and preserve repository approval rules.
-
 - Expand repeated date and time tokens in templates, and flatten CRLF table cells before sizing columns. Thanks @Dcastroro.
 - List every registered pipeline command in top-level help and reject unknown or empty `run --mode` values before executing a workflow. Thanks @KrasimirKralev.
+- Refresh Node 22 typings, Oxfmt, and Oxlint while retaining the two-day cooldown and fast-uri security override.
 - Refresh eligible formatter and linter updates while retaining the two-day dependency cooldown, runtime floor, and security override.
+- Use the shared Crabbox skill for maintainer proof instead of a vendored workflow copy; document installation and preserve repository approval rules.
 
 ## 2026.11.2 - 2026-11-15
 
