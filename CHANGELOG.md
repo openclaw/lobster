@@ -4,8 +4,12 @@ All notable changes to Lobster will be documented in this file.
 
 ## Unreleased
 
-- Derive OpenClaw agent session keys from the first typed pipeline item with `--session-key-template`, shared template filters, and validation before dispatch. Thanks @jmar5439. #199
+## 2026.12.2-beta.1 - 2026-12-06
 
+**Highlights:** Refresh the beta channel with the current fixed pnpm toolchain and preview input-derived OpenClaw agent session keys.
+
+- Prepare the beta channel with pnpm 12.21.0 across development, CI, and release tooling while retaining the Node.js 22 runtime floor.
+- Derive OpenClaw agent session keys from the first typed pipeline item with `--session-key-template`, shared template filters, and validation before dispatch. Thanks @jmar5439. #199
 - Clarify that contributors may use a disclosed draft PR for first CI validation before requesting review. Thanks @GoatInAHat. #217
 
 ## 2026.12.1 - 2026-12-05
