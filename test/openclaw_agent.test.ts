@@ -96,6 +96,150 @@ test("openclaw.agent delegates agent, session, and model selection to OpenClaw",
 	]);
 });
 
+for (const option of ["session-key-template", "sessionKeyTemplate"]) {
+	test(`openclaw.agent renders ${option} against its first typed input`, async () => {
+		let argv: string[] = [];
+		const cmd = createOpenClawAgentCommand(async (params) => {
+			argv = params.argv;
+			return { status: "ok" };
+		});
+		const input = [
+			{ issue: { key: "OP-135" }, timestamp: 1790872794 },
+			{ issue: { key: "IGNORED" } },
+		];
+		await cmd.run({
+			input: streamOf(input),
+			args: { prompt: "Execute task", [option]: "jira-{{issue.key | lower}}-{{timestamp}}" },
+			ctx: { env: {}, cwd: "/tmp" },
+		});
+		assert.equal(argv[argv.indexOf("--session-key") + 1], "jira-op-135-1790872794");
+		assert.equal(
+			argv[3],
+			`Execute task\n\nPipeline input (JSONL):\n${input.map((item) => JSON.stringify(item)).join("\n")}`,
+		);
+	});
+}
+
+test("openclaw.agent session templates share quoted filters and explicit defaults", async () => {
+	let argv: string[] = [];
+	const cmd = createOpenClawAgentCommand(async (params) => {
+		argv = params.argv;
+		return {};
+	});
+	await cmd.run({
+		input: streamOf([{ key: "OP|135" }]),
+		args: {
+			agent: "ops",
+			prompt: "Continue",
+			sessionKeyTemplate: ' {{key | replace "|" "-" | lower}}-{{missing | default "new"}} ',
+		},
+		ctx: { env: {}, cwd: "/tmp" },
+	});
+	assert.equal(argv[argv.indexOf("--session-key") + 1], "op-135-new");
+});
+
+for (const scenario of [
+	{
+		name: "empty input",
+		input: [],
+		extra: {},
+		template: "jira-{{key}}",
+		error: /requires pipeline input/,
+	},
+	{
+		name: "missing field",
+		input: [{}],
+		extra: {},
+		template: "jira-{{key | lower}}",
+		error: /empty template value.*key/,
+	},
+	{
+		name: "empty field",
+		input: [{ key: "" }],
+		extra: {},
+		template: "jira-{{key}}",
+		error: /empty template value.*key/,
+	},
+	{
+		name: "JSON text instead of typed input",
+		input: ['{"key":"OP-135"}'],
+		extra: {},
+		template: "jira-{{key}}",
+		error: /empty template value.*key/,
+	},
+	{
+		name: "blank result",
+		input: [{ key: " " }],
+		extra: {},
+		template: "{{key}}",
+		error: /rendered an empty session key/,
+	},
+	{
+		name: "blank option",
+		input: [{ key: "OP-135" }],
+		extra: {},
+		template: " ",
+		error: /requires a non-empty string/,
+	},
+	{
+		name: "valueless option",
+		input: [{ key: "OP-135" }],
+		extra: {},
+		template: true,
+		error: /requires a non-empty string/,
+	},
+	{
+		name: "literal session key",
+		input: [{ key: "OP-135" }],
+		extra: { sessionKey: "literal" },
+		template: "{{key}}",
+		error: /cannot be combined/,
+	},
+	{
+		name: "hyphenated session key",
+		input: [{ key: "OP-135" }],
+		extra: { "session-key": "literal" },
+		template: "{{key}}",
+		error: /cannot be combined/,
+	},
+	{
+		name: "session id",
+		input: [{ key: "OP-135" }],
+		extra: { sessionId: "id" },
+		template: "{{key}}",
+		error: /cannot be combined/,
+	},
+	{
+		name: "hyphenated session id",
+		input: [{ key: "OP-135" }],
+		extra: { "session-id": "id" },
+		template: "{{key}}",
+		error: /cannot be combined/,
+	},
+]) {
+	test(`openclaw.agent rejects session templates with ${scenario.name} before dispatch`, async () => {
+		let calls = 0;
+		const cmd = createOpenClawAgentCommand(async () => {
+			calls += 1;
+			return {};
+		});
+		await assert.rejects(
+			cmd.run({
+				input: streamOf(scenario.input),
+				args: {
+					agent: "ops",
+					prompt: "Continue",
+					"session-key-template": scenario.template,
+					...scenario.extra,
+				},
+				ctx: { env: {}, cwd: "/tmp" },
+			}),
+			scenario.error,
+		);
+		assert.equal(calls, 0);
+	});
+}
+
 test("openclaw.agent requires a message and agent or session target", async () => {
 	const cmd = createOpenClawAgentCommand(async () => ({}));
 	const ctx = { env: {}, cwd: "/tmp" };
