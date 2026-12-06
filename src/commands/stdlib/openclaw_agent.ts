@@ -1,4 +1,5 @@
 import { runAbortableProcess } from "../../abortable_process.js";
+import { renderTemplate } from "../../core/template.js";
 import type { LobsterCommand } from "../types.js";
 
 const OPENCLAW_AGENT_MAX_OUTPUT_BYTES = 10 * 1024 * 1024;
@@ -31,6 +32,11 @@ export function createOpenClawAgentCommand(
 					model: { type: "string", description: "OpenClaw model override for this turn" },
 					sessionKey: { type: "string", description: "OpenClaw session key" },
 					"session-key": { type: "string", description: "Alias for sessionKey" },
+					sessionKeyTemplate: {
+						type: "string",
+						description: "Session key template rendered against the first input item",
+					},
+					"session-key-template": { type: "string", description: "Alias for sessionKeyTemplate" },
 					sessionId: { type: "string", description: "OpenClaw session id" },
 					"session-id": { type: "string", description: "Alias for sessionId" },
 					thinking: { type: "string", description: "OpenClaw thinking level" },
@@ -48,10 +54,13 @@ export function createOpenClawAgentCommand(
 				`Usage:\n` +
 				`  openclaw.agent --agent ops --prompt "Summarize logs"\n` +
 				`  openclaw.agent --agent ops --session-key incident-42 --model openai/gpt-5.4 --prompt "Continue"\n` +
-				`  ... | openclaw.agent --agent ops --prompt "Review this input"\n\n` +
+				`  ... | openclaw.agent --agent ops --prompt "Review this input"\n` +
+				`  ... | openclaw.agent --session-key-template "jira-{{key | lower}}" --prompt "Continue"\n\n` +
 				`Notes:\n` +
 				`  - Delegates agent, session, model, and auth behavior to the installed OpenClaw CLI.\n` +
-				`  - Requires --agent, --session-key, or --session-id.\n` +
+				`  - Requires --agent, --session-key, --session-key-template, or --session-id.\n` +
+				`  - Session templates use the first typed input item and require non-empty values.\n` +
+				`  - Session templates cannot be combined with --session-key or --session-id.\n` +
 				`  - Pipeline input is appended to the message as JSONL under a labeled section.\n` +
 				`  - Returns the structured OpenClaw --json response unchanged.\n`
 			);
@@ -63,14 +72,36 @@ export function createOpenClawAgentCommand(
 			}
 
 			const agent = optionalString(args.agent);
-			const sessionKey = optionalString(args.sessionKey ?? args["session-key"]);
+			let sessionKey = optionalString(args.sessionKey ?? args["session-key"]);
 			const sessionId = optionalString(args.sessionId ?? args["session-id"]);
-			if (!agent && !sessionKey && !sessionId) {
-				throw new Error("openclaw.agent requires --agent, --session-key, or --session-id");
+			const template = args.sessionKeyTemplate ?? args["session-key-template"];
+			if (template !== undefined) {
+				if (typeof template !== "string" || !template.trim()) {
+					throw new Error("openclaw.agent --session-key-template requires a non-empty string");
+				}
+				if (sessionKey || sessionId) {
+					throw new Error(
+						"openclaw.agent --session-key-template cannot be combined with --session-key or --session-id",
+					);
+				}
+			}
+			if (!agent && !sessionKey && !sessionId && template === undefined) {
+				throw new Error(
+					"openclaw.agent requires --agent, --session-key, --session-key-template, or --session-id",
+				);
 			}
 
 			const inputItems: unknown[] = [];
 			for await (const item of input) inputItems.push(item);
+			if (typeof template === "string") {
+				if (inputItems.length === 0) {
+					throw new Error("openclaw.agent --session-key-template requires pipeline input");
+				}
+				sessionKey = renderTemplate(template, inputItems[0], { requireValues: true }).trim();
+				if (!sessionKey) {
+					throw new Error("openclaw.agent --session-key-template rendered an empty session key");
+				}
+			}
 
 			const argv = ["agent", "--json", "--message", appendPipelineInput(prompt, inputItems)];
 			pushOption(argv, "--agent", agent);

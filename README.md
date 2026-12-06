@@ -273,6 +273,21 @@ openclaw.agent --agent ops --session-key incident-42 --model openai/gpt-5.4 --pr
 
 The command delegates agent identity, model defaults and overrides, sessions, authentication, and execution to the installed `openclaw agent` CLI. It accepts `--agent`, `--session-key`, `--session-id`, `--model`, `--thinking`, `--timeout`, and `--local`, and returns OpenClaw's structured `--json` response. Pipeline input is appended to the prompt as labeled JSONL.
 
+Use `--session-key-template` to derive a session key from the **first typed pipeline input item** with the same paths and filters as `template`:
+
+```yaml
+- id: agent_execute
+  pipeline: >
+    openclaw.agent --agent developer
+    --session-key-template "jira-{{key | lower}}-{{timestamp}}"
+    --prompt "Execute this task"
+  stdin: $pick_top.json
+```
+
+For `{"key":"OP-135","timestamp":1790872794}`, this selects `jira-op-135-1790872794`. All input items are still appended to the agent message. Use a `.json` step reference or `exec --json` to supply structured input; JSON text in `.stdout` is not parsed again. Literal `--session-key` behavior is unchanged.
+
+Templates require input and non-empty substituted values; use an explicit `default` filter when a field is optional. An empty final key fails before dispatch. Do not combine `--session-key-template` with `--session-key` or `--session-id`; `--agent` may still select the configured agent. The programmatic alias is `sessionKeyTemplate`.
+
 ### `pipeline:` vs `run:` for LLM calls
 
 - Use `pipeline:` for `openclaw.agent`, `llm.invoke`, and `llm_task.invoke` (they are Lobster pipeline stages, not shell executables).
@@ -378,6 +393,6 @@ post-dispatch errors; `llm.invoke` retains its existing retry policy.
 
 The source is one TypeScript package. `src/core` contains the embeddable tool API, cost tracking, and LLM accounting; `src/sdk` provides pipeline composition; `src/commands` holds the command registry and standard library. Workflow loading, expressions, dry-run rendering, and execution live under `src/workflows`. `src/state` owns atomic file persistence, locks, and resume capabilities. GitHub SDK recipes and built-in workflows share transport and snapshot helpers.
 
-Run `pnpm test`, `pnpm typecheck`, and `pnpm lint` before submitting changes. Tests compile into `dist/test` and use Node's test runner; platform-specific process tests run only where their OS primitives exist. Dependencies observe the two-day release-age policy in `pnpm-workspace.yaml`.
+Run `pnpm test`, `pnpm typecheck`, and `pnpm lint` before requesting review. If you cannot execute the candidate locally, you may open a draft PR for first validation with the existing Node.js 22/24 CI. Clearly disclose unrun checks, keep maintainer edits enabled, and resolve CI failures before marking it ready for review. This validation route does not imply acceptance of the proposed design. Tests compile into `dist/test` and use Node's test runner; platform-specific process tests run only where their OS primitives exist. Dependencies observe the two-day release-age policy in `pnpm-workspace.yaml`.
 
 To validate release packaging from the current `main` without publishing, run `gh workflow run lobster-npm-release.yml --ref main -f tag=v$(node -p "require('./package.json').version") -F dry_run=true`. This builds the selected commit and skips publishing, promotion, and uploading a promotable artifact. The existing `preflight_only` mode still builds the requested release tag for later promotion.

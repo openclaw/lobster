@@ -4,6 +4,10 @@ All notable changes to Lobster will be documented in this file.
 
 ## Unreleased
 
+- Derive OpenClaw agent session keys from the first typed pipeline item with `--session-key-template`, shared template filters, and validation before dispatch. Thanks @jmar5439. #199
+
+- Clarify that contributors may use a disclosed draft PR for first CI validation before requesting review. Thanks @GoatInAHat. #217
+
 ## 2026.12.1 - 2026-12-05
 
 **Highlights:** Resolve workflow templates from the correct working directory, reject malformed options, and render complete help and template output while retaining the fast-uri security override.
