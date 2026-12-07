@@ -36,3 +36,8 @@ Guidance for coding assistants operating in this repository.
 ## Shared Maintainer Skills
 
 Before Crabbox work, read [shared skill installation](.agents/skills/AGENTS.md).
+
+## Pull Requests
+
+Keep **Allow edits from maintainers** enabled for pull requests so maintainers
+can help update the branch when needed.
