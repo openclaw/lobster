@@ -8,6 +8,8 @@ All notable changes to Lobster will be documented in this file.
 
 - Define the staged inference migration contract and test gateway authentication, fail-closed requests, and offline injection while preserving every existing adapter. Thanks @steipete. #135
 
+- List `approve --preview-from-stdin`, `approve --limit` and `exec --stdin` in the argument schemas `commands.list` reports, and stop marking a positional command as required for `exec --shell`. Thanks @KrasimirKralev.
+
 ## 2026.12.2-beta.1 - 2026-12-06
 
 **Highlights:** Refresh the beta channel with the current fixed pnpm toolchain and preview input-derived OpenClaw agent session keys.

@@ -9,9 +9,14 @@ export const execCommand = {
 			properties: {
 				json: { type: "boolean", description: "Parse stdout as JSON (single value)." },
 				shell: { type: "string", description: "Run via the system shell with this command line." },
+				stdin: {
+					type: "string",
+					enum: ["raw", "json", "jsonl"],
+					description: "Write pipeline input to the command's stdin in this format.",
+				},
 				_: { type: "array", items: { type: "string" }, description: "Command + args." },
 			},
-			required: ["_"],
+			required: [],
 		},
 		sideEffects: ["local_exec"],
 	},

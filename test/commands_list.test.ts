@@ -46,3 +46,29 @@ test("commands.list returns command inventory including stdlib + workflows", asy
 	// Schema should be present for commands that declare it.
 	assert.ok(self.argsSchema);
 });
+
+test("commands.list schemas include every flag a command's own usage line documents", () => {
+	const registry = createDefaultRegistry();
+	const missing = [];
+	for (const name of registry.list()) {
+		const cmd = registry.get(name);
+		const properties = Object.keys(cmd.meta?.argsSchema?.properties ?? {});
+		const usage = String(cmd.help?.() ?? "")
+			.split(/\n\n/)
+			.find((block) => block.startsWith("Usage:"));
+		for (const line of usage?.split("\n").slice(1) ?? []) {
+			for (const stage of line.split("|").map((part) => part.trim())) {
+				if (stage.split(/\s+/)[0] !== name) continue;
+				for (const [, flag] of stage.matchAll(/--([a-z][\w-]*)/g)) {
+					if (!properties.includes(flag)) missing.push(`${name} --${flag}`);
+				}
+			}
+		}
+	}
+	assert.deepEqual(missing, []);
+});
+
+test("exec schema does not require a positional command when --shell is used", () => {
+	const exec = createDefaultRegistry().get("exec");
+	assert.ok(!exec.meta.argsSchema.required.includes("_"));
+});
