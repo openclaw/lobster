@@ -63,8 +63,8 @@
 	},
 	"devDependencies": {
 		"@types/node": "^22.20.7",
-		"oxfmt": "^0.80.0",
-		"oxlint": "^1.96.0",
+		"oxfmt": "^0.82.0",
+		"oxlint": "^1.97.0",
 		"typescript": "^7.0.2"
 	},
 	"engines": {
