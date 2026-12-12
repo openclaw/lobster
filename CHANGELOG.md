@@ -4,6 +4,8 @@ All notable changes to Lobster will be documented in this file.
 
 ## Unreleased
 
+- Refresh Oxfmt to 0.82.0 and Oxlint to 1.97.0 while preserving the two-day dependency cooldown, Node.js 22 runtime floor, and fast-uri security override.
+
 - Define host-owned external approvals with private continuation credentials, trusted checkpoint binding, and fail-closed decision handling. Thanks @aaas-love-automation. #230
 
 - Define the staged inference migration contract and test gateway authentication, fail-closed requests, and offline injection while preserving every existing adapter. Thanks @steipete. #135
