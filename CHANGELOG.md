@@ -10,6 +10,8 @@ All notable changes to Lobster will be documented in this file.
 
 - List `approve --preview-from-stdin`, `approve --limit` and `exec --stdin` in the argument schemas `commands.list` reports, and stop marking a positional command as required for `exec --shell`. Thanks @KrasimirKralev.
 
+- Name the workflow file in load errors, so a YAML syntax or validation failure in a nested `workflow:` file points at that file instead of only a line number. Thanks @KrasimirKralev.
+
 ## 2026.12.2-beta.1 - 2026-12-06
 
 **Highlights:** Refresh the beta channel with the current fixed pnpm toolchain and preview input-derived OpenClaw agent session keys.

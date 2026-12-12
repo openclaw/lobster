@@ -17,6 +17,10 @@ export const execCommand = {
 				_: { type: "array", items: { type: "string" }, description: "Command + args." },
 			},
 			required: [],
+			anyOf: [
+				{ required: ["shell"], properties: { shell: { minLength: 1 } } },
+				{ required: ["_"], properties: { _: { minItems: 1 } } },
+			],
 		},
 		sideEffects: ["local_exec"],
 	},
@@ -35,7 +39,7 @@ export const execCommand = {
 		);
 	},
 	async run({ input, args, ctx }) {
-		const cmd = args._;
+		const cmd = args._ ?? [];
 		const cwd = ctx?.cwd ?? process.cwd();
 
 		const shellLine = typeof args.shell === "string" ? args.shell : null;

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createDefaultRegistry } from "../src/commands/registry.js";
+import { sharedAjv } from "../src/validation.js";
 
 function streamOf(items) {
 	return (async function* () {
@@ -68,7 +69,22 @@ test("commands.list schemas include every flag a command's own usage line docume
 	assert.deepEqual(missing, []);
 });
 
-test("exec schema does not require a positional command when --shell is used", () => {
+test("exec schema does not require a positional command when --shell is used", async () => {
 	const exec = createDefaultRegistry().get("exec");
 	assert.ok(!exec.meta.argsSchema.required.includes("_"));
+	const validate = sharedAjv.compile(exec.meta.argsSchema);
+	assert.ok(validate({ shell: "echo hi" }));
+	assert.ok(validate({ _: ["echo", "hi"] }));
+	assert.ok(!validate({}));
+	assert.ok(!validate({ json: true }));
+	assert.ok(!validate({ _: [] }));
+	assert.ok(!validate({ shell: "", _: [] }));
+	const result = await exec.run({
+		input: streamOf([]),
+		args: { shell: "echo schema" },
+		ctx: { env: process.env },
+	});
+	const output = [];
+	for await (const item of result.output) output.push(item);
+	assert.deepEqual(output, ["schema"]);
 });

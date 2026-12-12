@@ -6,6 +6,21 @@ import type { WorkflowFile, WorkflowStep, ParallelConfig } from "./types.js";
 
 export async function loadWorkflowFile(filePath: string): Promise<WorkflowFile> {
 	const text = await fsp.readFile(filePath, "utf8");
+	try {
+		return parseWorkflowText(filePath, text);
+	} catch (err) {
+		// A nested `workflow:` step fails with the child's error, so name the file that is broken.
+		const message = err instanceof Error ? err.message : String(err);
+		throw new Error(`${displayWorkflowPath(filePath)}: ${message}`, { cause: err });
+	}
+}
+
+function displayWorkflowPath(filePath: string): string {
+	const relative = path.relative(process.cwd(), filePath);
+	return relative && !relative.startsWith("..") && !path.isAbsolute(relative) ? relative : filePath;
+}
+
+function parseWorkflowText(filePath: string, text: string): WorkflowFile {
 	const ext = path.extname(filePath).toLowerCase();
 	const parsed = ext === ".json" ? JSON.parse(text) : parseYaml(text);
 
