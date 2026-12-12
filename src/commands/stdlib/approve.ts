@@ -13,6 +13,11 @@ export const approveCommand = {
 			properties: {
 				prompt: { type: "string", description: "Approval prompt text", default: "Approve?" },
 				emit: { type: "boolean", description: "Force emit approval request + halt" },
+				"preview-from-stdin": {
+					type: "boolean",
+					description: "Add a JSON preview of the first input items to the approval request",
+				},
+				limit: { type: "number", description: "Max items in the preview", default: 5 },
 				_: { type: "array", items: { type: "string" } },
 			},
 			required: [],

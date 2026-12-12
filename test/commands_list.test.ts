@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createDefaultRegistry } from "../src/commands/registry.js";
+import { sharedAjv } from "../src/validation.js";
 
 function streamOf(items) {
 	return (async function* () {
@@ -45,4 +46,45 @@ test("commands.list returns command inventory including stdlib + workflows", asy
 	assert.ok(self.description.length > 0);
 	// Schema should be present for commands that declare it.
 	assert.ok(self.argsSchema);
+});
+
+test("commands.list schemas include every flag a command's own usage line documents", () => {
+	const registry = createDefaultRegistry();
+	const missing = [];
+	for (const name of registry.list()) {
+		const cmd = registry.get(name);
+		const properties = Object.keys(cmd.meta?.argsSchema?.properties ?? {});
+		const usage = String(cmd.help?.() ?? "")
+			.split(/\n\n/)
+			.find((block) => block.startsWith("Usage:"));
+		for (const line of usage?.split("\n").slice(1) ?? []) {
+			for (const stage of line.split("|").map((part) => part.trim())) {
+				if (stage.split(/\s+/)[0] !== name) continue;
+				for (const [, flag] of stage.matchAll(/--([a-z][\w-]*)/g)) {
+					if (!properties.includes(flag)) missing.push(`${name} --${flag}`);
+				}
+			}
+		}
+	}
+	assert.deepEqual(missing, []);
+});
+
+test("exec schema does not require a positional command when --shell is used", async () => {
+	const exec = createDefaultRegistry().get("exec");
+	assert.ok(!exec.meta.argsSchema.required.includes("_"));
+	const validate = sharedAjv.compile(exec.meta.argsSchema);
+	assert.ok(validate({ shell: "echo hi" }));
+	assert.ok(validate({ _: ["echo", "hi"] }));
+	assert.ok(!validate({}));
+	assert.ok(!validate({ json: true }));
+	assert.ok(!validate({ _: [] }));
+	assert.ok(!validate({ shell: "", _: [] }));
+	const result = await exec.run({
+		input: streamOf([]),
+		args: { shell: "echo schema" },
+		ctx: { env: process.env },
+	});
+	const output = [];
+	for await (const item of result.output) output.push(item);
+	assert.deepEqual(output, ["schema"]);
 });
