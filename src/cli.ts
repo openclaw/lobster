@@ -480,16 +480,14 @@ function parseGraphArgs(argv: string[]) {
 		}
 
 		if (tok === "--format") {
-			const value = argv[i + 1];
-			if (value) {
-				format = value;
-				i++;
-			}
+			// An empty or missing value is rejected later instead of falling back to mermaid.
+			format = argv[i + 1] ?? "";
+			i++;
 			continue;
 		}
 
 		if (tok.startsWith("--format=")) {
-			format = tok.slice("--format=".length) || "mermaid";
+			format = tok.slice("--format=".length);
 			continue;
 		}
 
