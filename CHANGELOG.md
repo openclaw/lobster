@@ -14,6 +14,8 @@ All notable changes to Lobster will be documented in this file.
 
 - Name the workflow file in load errors, so a YAML syntax or validation failure in a nested `workflow:` file points at that file instead of only a line number. Thanks @KrasimirKralev.
 
+- Reject `lobster graph --format` given no value or an empty one (`--format`, `--format=`) as an input error (exit code 2), instead of silently rendering Mermaid. Thanks @KrasimirKralev.
+
 ## 2026.12.2-beta.1 - 2026-12-06
 
 **Highlights:** Refresh the beta channel with the current fixed pnpm toolchain and preview input-derived OpenClaw agent session keys.
