@@ -14,6 +14,8 @@ All notable changes to Lobster will be documented in this file.
 
 - Name the workflow file in load errors, so a YAML syntax or validation failure in a nested `workflow:` file points at that file instead of only a line number. Thanks @KrasimirKralev.
 
+- Name the state file in the error when Lobster state is not valid JSON, so `state.get` and `lobster resume` point at the broken file instead of printing only the parser message. Thanks @KrasimirKralev.
+
 ## 2026.12.2-beta.1 - 2026-12-06
 
 **Highlights:** Refresh the beta channel with the current fixed pnpm toolchain and preview input-derived OpenClaw agent session keys.
