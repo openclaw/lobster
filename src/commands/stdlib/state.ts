@@ -1,6 +1,12 @@
 import { promises as fsp } from "node:fs";
 
-import { defaultStateDir, keyToPath, withFileLock, writeStateJson } from "../../state/store.js";
+import {
+	defaultStateDir,
+	keyToPath,
+	parseStateJson,
+	withFileLock,
+	writeStateJson,
+} from "../../state/store.js";
 import { carryLlmProvenance } from "../../core/llm_accounting.js";
 
 // What this process last wrote to each state file. A value read straight back is the same value
@@ -24,7 +30,7 @@ async function readRememberedState({ env, key, signal }) {
 	const read = async () => {
 		try {
 			const text = await fsp.readFile(filePath, "utf8");
-			const value = JSON.parse(text);
+			const value = parseStateJson(filePath, text);
 			const written = lastWritten.get(filePath);
 			if (written?.text === text) carryLlmProvenance(written.value, value);
 			return value;

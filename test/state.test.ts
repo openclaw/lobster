@@ -350,9 +350,21 @@ test("deleteResumeStateWithRollback restores a published marker when parent sync
 test("readStateJson surfaces malformed authoritative state", async () => {
 	const tmp = mkdtempSync(path.join(os.tmpdir(), "lobster-state-corrupt-"));
 	const env = { LOBSTER_STATE_DIR: tmp };
-	await fsp.writeFile(path.join(tmp, "resume.json"), '{"partial"', "utf8");
+	const filePath = path.join(tmp, "resume.json");
+	await fsp.writeFile(filePath, '{"partial"', "utf8");
+	const getCmd = createDefaultRegistry().get("state.get");
 
-	await assert.rejects(() => readStateJson({ env, key: "resume" }), SyntaxError);
+	for (const read of [
+		() => readStateJson({ env, key: "resume" }),
+		() => getCmd.run({ input: streamOf([]), args: { _: ["resume"] }, ctx: { env } }),
+	]) {
+		await assert.rejects(read, (err: any) => {
+			assert.ok(err instanceof SyntaxError);
+			assert.ok(err.cause instanceof SyntaxError);
+			assert.equal(err.message, `${filePath}: ${err.cause.message}`);
+			return true;
+		});
+	}
 });
 
 test("writeFileAtomicExclusive creates private files without replacing existing targets", async () => {
