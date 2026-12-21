@@ -1,3 +1,4 @@
+import { isApprovalStep, isInputStep } from "./load.js";
 import { resolveArgsTemplate } from "./expressions.js";
 import type { WorkflowFile, WorkflowStep } from "./types.js";
 
@@ -22,26 +23,14 @@ type RenderGraphParams = {
 	args?: Record<string, unknown>;
 };
 
-function isApprovalStep(step: WorkflowStep) {
-	if (step.approval === true) return true;
-	if (typeof step.approval === "string" && step.approval.trim().length > 0) return true;
-	if (step.approval && typeof step.approval === "object" && !Array.isArray(step.approval))
-		return true;
-	return false;
-}
-
-function isInputStep(step: WorkflowStep) {
-	return Boolean(step.input && typeof step.input === "object" && !Array.isArray(step.input));
-}
-
 function stepType(step: WorkflowStep) {
 	if (step.parallel) return "parallel";
 	if (typeof step.for_each === "string") return "for_each";
 	if (typeof step.workflow === "string" && step.workflow.trim()) return "workflow";
 	if (typeof step.pipeline === "string" && step.pipeline.trim()) return "pipeline";
 	if (typeof step.run === "string" || typeof step.command === "string") return "run";
-	if (isApprovalStep(step)) return "approval";
-	if (isInputStep(step)) return "input";
+	if (isApprovalStep(step.approval)) return "approval";
+	if (isInputStep(step.input)) return "input";
 	return "step";
 }
 
@@ -62,37 +51,20 @@ function stepDetails(step: WorkflowStep, args: Record<string, unknown>) {
 	if (typeof shell === "string" && shell.trim()) {
 		return `run: ${resolveArgsTemplate(shell, args)}`;
 	}
-	if (isApprovalStep(step)) return "approval gate";
-	if (isInputStep(step)) return "input request";
+	if (isApprovalStep(step.approval)) return "approval gate";
+	if (isInputStep(step.input)) return "input request";
 	return "";
 }
 
-function extractStepRefsFromString(value: string): string[] {
-	const refs = new Set<string>();
-	const rx = /\$([A-Za-z0-9_-]+)\.[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*/g;
-	for (const m of value.matchAll(rx)) {
-		if (m[1]) refs.add(m[1]);
-	}
-	return [...refs];
-}
-
-function extractStepRefs(value: unknown): string[] {
-	if (typeof value === "string") return extractStepRefsFromString(value);
-	if (Array.isArray(value)) {
-		const refs = new Set<string>();
-		for (const item of value) {
-			for (const ref of extractStepRefs(item)) refs.add(ref);
+function extractStepRefs(value: unknown, refs = new Set<string>()) {
+	if (typeof value === "string") {
+		for (const match of value.matchAll(/\$([A-Za-z0-9_-]+)\.[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*/g)) {
+			refs.add(match[1]);
 		}
-		return [...refs];
+	} else if (value && typeof value === "object") {
+		for (const child of Object.values(value)) extractStepRefs(child, refs);
 	}
-	if (value && typeof value === "object") {
-		const refs = new Set<string>();
-		for (const v of Object.values(value as Record<string, unknown>)) {
-			for (const ref of extractStepRefs(v)) refs.add(ref);
-		}
-		return [...refs];
-	}
-	return [];
+	return refs;
 }
 
 function truncate(value: string, max = 80) {
@@ -122,7 +94,7 @@ function collectGraph(workflow: WorkflowFile, args: Record<string, unknown>) {
 			id: step.id,
 			type,
 			label,
-			shape: isApprovalStep(step) ? "diamond" : "box",
+			shape: isApprovalStep(step.approval) ? "diamond" : "box",
 		});
 
 		if (prevStepId) {
@@ -214,8 +186,7 @@ function escapeDot(value: string) {
 function renderDot(nodes: GraphNode[], edges: GraphEdge[]) {
 	const lines = ["digraph workflow {", "  rankdir=TB;"];
 	for (const node of nodes) {
-		const shape = node.shape === "diamond" ? "diamond" : "box";
-		lines.push(`  "${escapeDot(node.id)}" [shape=${shape},label="${escapeDot(node.label)}"];`);
+		lines.push(`  "${escapeDot(node.id)}" [shape=${node.shape},label="${escapeDot(node.label)}"];`);
 	}
 	if (nodes.length) lines.push("");
 	for (const edge of edges) {

@@ -1734,6 +1734,35 @@ test("workflow approval can require a different approver than initiator", async 
 	assert.deepEqual(resumed.output, [{ done: true }]);
 });
 
+test("flat and nested approval requests retain identity constraints and preview", async (t) => {
+	const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "lobster-approval-fields-"));
+	t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+	const filePath = path.join(dir, "request.json");
+	const request = { prompt: "Review?", preview: "Preview", items: [1], initiated_by: "sender" };
+	for (const stdin of [request, { prompt: "Outer", requiresApproval: request }]) {
+		const approval = { requiredApprover: "reviewer", require_different_approver: true };
+		await fsp.writeFile(filePath, JSON.stringify({ steps: [{ id: "gate", stdin, approval }] }));
+		const result = await runWorkflowFile({
+			filePath,
+			ctx: {
+				mode: "tool",
+				env: { LOBSTER_STATE_DIR: dir },
+				stdin: process.stdin,
+				stdout: process.stdout,
+				stderr: process.stderr,
+			},
+		});
+		assert.equal(result.status, "needs_approval");
+		const gate = result.requiresApproval;
+		assert.equal(gate.prompt, request.prompt);
+		assert.equal(gate.preview, request.preview);
+		assert.deepEqual(gate.items, request.items);
+		assert.equal(gate.initiatedBy, "sender");
+		assert.equal(gate.requiredApprover, "reviewer");
+		assert.equal(gate.requireDifferentApprover, true);
+	}
+});
+
 test("workflow approval can require a specific approver identity", async () => {
 	const workflow = {
 		steps: [

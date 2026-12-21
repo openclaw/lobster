@@ -54,7 +54,7 @@ import type {
 } from "../core/llm_accounting.js";
 import { CostLimitExceededError, CostTracker } from "../core/cost_tracker.js";
 import type { CostSummary } from "../core/cost_tracker.js";
-import { withRetry, resolveRetryConfig } from "../core/retry.js";
+import { abortableSleep, withRetry, resolveRetryConfig } from "../core/retry.js";
 import {
 	RequestInputResumeError,
 	validateCommandInputState,
@@ -318,30 +318,16 @@ export async function runWorkflowFile({
 	}
 
 	if (resumeState?.approvalStepId) {
-		if (response !== undefined) {
+		if (response !== undefined || (cancel !== true && typeof approved !== "boolean")) {
 			throw new WorkflowResumeArgumentError(
 				"Workflow resume requires --approve yes|no for approval requests",
 			);
-		}
-		if (cancel !== true && typeof approved !== "boolean") {
-			throw new WorkflowResumeArgumentError(
-				"Workflow resume requires --approve yes|no for approval requests",
-			);
-		}
-		if (cancel === true || approved === false) {
-			if (consumedResumeStateKey) {
-				const deletion = await deleteUnconsumedResumeState({
-					env: ctx.env,
-					key: consumedResumeStateKey,
-					signal: ctx.signal,
-				});
-				if (deletion !== "deleted") throw new Error("Workflow resume state not found");
-			}
-			return { status: "cancelled", output: [] };
 		}
 	}
-
-	if (resumeState?.inputStepId && cancel === true) {
+	if (
+		(resumeState?.approvalStepId && (cancel === true || approved === false)) ||
+		(resumeState?.inputStepId && cancel === true)
+	) {
 		if (consumedResumeStateKey) {
 			const deletion = await deleteUnconsumedResumeState({
 				env: ctx.env,
@@ -391,16 +377,10 @@ export async function runWorkflowFile({
 			stepId: string;
 			response: unknown;
 			pipelineInput: WorkflowPipelineInputResumeState;
-			onConsumed?: () => Promise<void>;
 		} | null = null;
 
 		if (resumeState?.inputStepId) {
-			if (approved !== undefined) {
-				throw new WorkflowResumeArgumentError(
-					"Workflow resume requires --response-json for input requests",
-				);
-			}
-			if (response === undefined) {
+			if (approved !== undefined || response === undefined) {
 				throw new WorkflowResumeArgumentError(
 					"Workflow resume requires --response-json for input requests",
 				);
@@ -475,6 +455,12 @@ export async function runWorkflowFile({
 		const billed = resumeState && "llmBilled" in resumeState ? resumeState.llmBilled : undefined;
 		llmSpendLedger.restoreSettled(billed);
 		restoreLlmProvenance(results, billed);
+
+		// A failed step may have paid for a call without returning its result.
+		const settleSpend = () => {
+			settleUnbilledCharges(costTracker, llmSpendLedger);
+			if (workflow.cost_limit) costTracker.checkLimit(workflow.cost_limit, ctx.stderr);
+		};
 
 		const saveGate = (
 			resumeAtIndex: number,
@@ -719,13 +705,7 @@ export async function runWorkflowFile({
 
 								scopedResults[subStep.id] = subResult;
 								trackStepCost(costTracker, `${step.id}.${subStep.id}`, subResult, llmSpendLedger);
-								// Before the next step runs: a charge no item carried is spend the step really made,
-								// and leaving it for the end would let `cost_limit` wave through every step after the
-								// one that blew the budget.
-								settleUnbilledCharges(costTracker, llmSpendLedger);
-								if (workflow.cost_limit) {
-									costTracker.checkLimit(workflow.cost_limit, ctx.stderr);
-								}
+								settleSpend();
 							}
 
 							const iterResult = createRecord<unknown>();
@@ -867,23 +847,16 @@ export async function runWorkflowFile({
 						const branchesSettled = Promise.allSettled(branchPromises);
 						try {
 							if (wait === "any") {
-								const winner = (await (timeoutPromise
-									? Promise.race([...branchPromises, timeoutPromise])
-									: Promise.race(branchPromises))) as {
-									branchId: string;
-									result: WorkflowStepResult;
-								};
+								const winner = await Promise.race(
+									timeoutPromise ? [...branchPromises, timeoutPromise] : branchPromises,
+								);
 								parallelBranchResults = createRecord();
 								parallelBranchResults[winner.branchId] = winner.result;
 								branchLedgers.get(winner.branchId)?.release();
 							} else {
-								const settled = (await (timeoutPromise
-									? Promise.race([Promise.allSettled(branchPromises), timeoutPromise])
-									: branchesSettled)) as PromiseSettledResult<{
-									branchId: string;
-									result: WorkflowStepResult;
-								}>[];
-
+								const settled = await (timeoutPromise
+									? Promise.race([branchesSettled, timeoutPromise])
+									: branchesSettled);
 								parallelBranchResults = createRecord();
 								for (const entry of settled) {
 									if (entry.status === "rejected") {
@@ -897,9 +870,10 @@ export async function runWorkflowFile({
 						} finally {
 							if (parallelTimeoutId !== undefined) clearTimeout(parallelTimeoutId);
 							const branchesCancelled = wait === "any" || parallelSignal.aborted;
-							if (branchesCancelled) branchAbortController.abort();
-							if (branchesCancelled) await waitForCancelledParallelBranches(branchesSettled);
-							else await branchesSettled;
+							if (branchesCancelled) {
+								branchAbortController.abort();
+								await waitForCancelledParallelBranches(branchesSettled);
+							} else await branchesSettled;
 						}
 
 						const merged = Object.fromEntries(
@@ -921,7 +895,7 @@ export async function runWorkflowFile({
 						const resolvedWorkflowPath = path.isAbsolute(workflowPath)
 							? workflowPath
 							: path.resolve(path.dirname(resolvedFilePath), workflowPath);
-						const activeWorkflows = ctx._activeWorkflows ?? new Set<string>();
+						const activeWorkflows = ctx._activeWorkflows;
 						let canonicalWorkflowPath: string;
 						try {
 							canonicalWorkflowPath = await fsp.realpath(resolvedWorkflowPath);
@@ -1030,13 +1004,11 @@ export async function runWorkflowFile({
 									? {
 											pipelineInput: resumedPipelineInput.pipelineInput,
 											response: resumedPipelineInput.response,
-											onConsumed: resumedPipelineInput.onConsumed,
 										}
 									: undefined,
 							onExecutionStart: () => markExecutionStarted(stepSignal),
 						});
 					} else {
-						if (execution.kind !== "none") await markExecutionStarted(stepSignal);
 						const inputValue = resolveInputValue(step.stdin, resolvedArgs, results);
 						result = createSyntheticStepResult(step.id, inputValue);
 					}
@@ -1074,8 +1046,7 @@ export async function runWorkflowFile({
 									if (ctx.signal?.aborted) return false;
 									if (workflow.cost_limit?.action === "stop") {
 										// Failed pipelines can discard output after the provider was paid.
-										settleUnbilledCharges(costTracker, llmSpendLedger);
-										costTracker.checkLimit(workflow.cost_limit, ctx.stderr);
+										settleSpend();
 									}
 									const message = error?.message ?? String(error);
 									return !/halted (for approval inside|before completion at) pipeline/.test(
@@ -1148,14 +1119,7 @@ export async function runWorkflowFile({
 					errorMessage,
 				};
 
-				// The step failed after paying a provider: a call it made before failing is spend
-				// this run really made, and its items are gone with the failure. Settling here is
-				// what stops a budget already blown from letting the next step run its side
-				// effects, which is the whole point of `action: stop`.
-				settleUnbilledCharges(costTracker, llmSpendLedger);
-				if (workflow.cost_limit) {
-					costTracker.checkLimit(workflow.cost_limit, ctx.stderr);
-				}
+				settleSpend();
 
 				if (policy === "skip_rest") {
 					break;
@@ -1177,17 +1141,11 @@ export async function runWorkflowFile({
 
 			trackStepCost(costTracker, step.id, result, llmSpendLedger, deferredCharges);
 			settleDeferredCosts(costTracker, deferredCharges, llmSpendLedger);
-			// Before the next step runs: a charge no item carried is spend the step really made,
-			// and leaving it for the end would let `cost_limit` wave through every step after the
-			// one that blew the budget.
-			settleUnbilledCharges(costTracker, llmSpendLedger);
-			if (workflow.cost_limit) {
-				costTracker.checkLimit(workflow.cost_limit, ctx.stderr);
-			}
+			settleSpend();
 
 			if (isApprovalStep(step.approval)) {
 				const approval = extractApprovalRequest(step, results[step.id], ctx.env);
-				const approvalIdentity = approvalIdentityFromRequest(approval);
+				const approvalIdentity = approvalIdentityFromRaw(approval);
 				if (approvalIdentity.initiatedBy) {
 					results[step.id].initiatedBy = approvalIdentity.initiatedBy;
 				}
@@ -1220,13 +1178,7 @@ export async function runWorkflowFile({
 			}
 		}
 
-		// Whatever a skipped or failed step left open, and anything from a run with no step left
-		// to settle it against. A paused run does not reach this line -- its charges travel in
-		// the resume state instead -- so this settles only calls with nowhere left to be billed.
-		settleUnbilledCharges(costTracker, llmSpendLedger);
-		if (workflow.cost_limit) {
-			costTracker.checkLimit(workflow.cost_limit, ctx.stderr);
-		}
+		settleSpend();
 
 		const output = lastStepId ? toOutputItems(results[lastStepId]) : [];
 		if (consumedResumeStateKey) {
@@ -1430,108 +1382,48 @@ function extractApprovalRequest(
 		const fromEnv = parseBoolLike(env?.LOBSTER_APPROVAL_REQUIRE_DIFFERENT_APPROVER);
 		if (fromEnv === true) configIdentity.requireDifferentApprover = true;
 	}
-	const fallbackPrompt = approvalConfig.prompt ?? `Approve ${step.id}?`;
-	const json = result.json;
-
-	if (json && typeof json === "object" && !Array.isArray(json)) {
-		const candidate = json as {
-			requiresApproval?: {
-				prompt?: string;
-				items?: unknown[];
-				preview?: string;
-				initiated_by?: string;
-				initiatedBy?: string;
-				required_approver?: string;
-				requiredApprover?: string;
-				require_different_approver?: boolean;
-				requireDifferentApprover?: boolean;
-			};
-			prompt?: string;
-			items?: unknown[];
-			preview?: string;
-			initiated_by?: string;
-			initiatedBy?: string;
-			required_approver?: string;
-			requiredApprover?: string;
-			require_different_approver?: boolean;
-			requireDifferentApprover?: boolean;
+	type Approval = NonNullable<WorkflowRunResult["requiresApproval"]>;
+	const json = result.json as Partial<Approval> & { requiresApproval?: Partial<Approval> };
+	const candidate =
+		json && typeof json === "object" && !Array.isArray(json)
+			? json.requiresApproval?.prompt
+				? json.requiresApproval
+				: json
+			: null;
+	if (candidate?.prompt) {
+		return {
+			type: "approval_request" as const,
+			prompt: candidate.prompt,
+			items: candidate.items ?? [],
+			...(candidate.preview ? { preview: candidate.preview } : null),
+			...approvalIdentityFromRaw(candidate, configIdentity),
 		};
-		if (candidate.requiresApproval?.prompt) {
-			const identity = {
-				...configIdentity,
-				...approvalIdentityFromRaw(candidate.requiresApproval as Record<string, unknown>),
-			};
-			return {
-				type: "approval_request" as const,
-				prompt: candidate.requiresApproval.prompt,
-				items: candidate.requiresApproval.items ?? [],
-				...(candidate.requiresApproval.preview
-					? { preview: candidate.requiresApproval.preview }
-					: null),
-				...(identity.initiatedBy ? { initiatedBy: identity.initiatedBy } : null),
-				...(identity.requiredApprover ? { requiredApprover: identity.requiredApprover } : null),
-				...(identity.requireDifferentApprover ? { requireDifferentApprover: true } : null),
-			};
-		}
-		if (candidate.prompt) {
-			const identity = {
-				...configIdentity,
-				...approvalIdentityFromRaw(candidate as Record<string, unknown>),
-			};
-			return {
-				type: "approval_request" as const,
-				prompt: candidate.prompt,
-				items: candidate.items ?? [],
-				...(candidate.preview ? { preview: candidate.preview } : null),
-				...(identity.initiatedBy ? { initiatedBy: identity.initiatedBy } : null),
-				...(identity.requiredApprover ? { requiredApprover: identity.requiredApprover } : null),
-				...(identity.requireDifferentApprover ? { requireDifferentApprover: true } : null),
-			};
-		}
 	}
-
-	const items = approvalConfig.items ?? normalizeApprovalItems(result.json);
 	const preview = approvalConfig.preview ?? buildResultPreview(result);
-
 	return {
 		type: "approval_request" as const,
-		prompt: fallbackPrompt,
-		items,
+		prompt: approvalConfig.prompt ?? `Approve ${step.id}?`,
+		items: approvalConfig.items ?? normalizeApprovalItems(result.json),
 		...(preview ? { preview } : null),
-		...(configIdentity.initiatedBy ? { initiatedBy: configIdentity.initiatedBy } : null),
-		...(configIdentity.requiredApprover
-			? { requiredApprover: configIdentity.requiredApprover }
-			: null),
-		...(configIdentity.requireDifferentApprover ? { requireDifferentApprover: true } : null),
+		...approvalIdentityFromRaw(configIdentity),
 	};
 }
 
 function approvalIdentityFromRaw(
-	raw: Record<string, unknown> | NormalizedApprovalConfig | null | undefined,
+	raw: Record<string, unknown>,
+	defaults: WorkflowApprovalIdentity = {},
 ): WorkflowApprovalIdentity {
-	if (!raw) return {};
-	const value = raw as Record<string, unknown>;
-	const initiatedBy = String(value.initiatedBy ?? value.initiated_by ?? "").trim() || undefined;
+	const initiatedBy =
+		String(raw.initiatedBy ?? raw.initiated_by ?? "").trim() || defaults.initiatedBy;
 	const requiredApprover =
-		String(value.requiredApprover ?? value.required_approver ?? "").trim() || undefined;
-	const requireDifferentRaw = value.requireDifferentApprover ?? value.require_different_approver;
-	const requireDifferentApprover =
-		typeof requireDifferentRaw === "boolean" ? requireDifferentRaw : undefined;
+		String(raw.requiredApprover ?? raw.required_approver ?? "").trim() || defaults.requiredApprover;
+	const requireDifferent = raw.requireDifferentApprover ?? raw.require_different_approver;
 	return {
 		...(initiatedBy ? { initiatedBy } : null),
 		...(requiredApprover ? { requiredApprover } : null),
-		...(requireDifferentApprover === true ? { requireDifferentApprover: true } : null),
-	};
-}
-
-function approvalIdentityFromRequest(
-	request: WorkflowRunResult["requiresApproval"],
-): WorkflowApprovalIdentity {
-	if (!request) return {};
-	return {
-		...(request.initiatedBy ? { initiatedBy: request.initiatedBy } : null),
-		...(request.requiredApprover ? { requiredApprover: request.requiredApprover } : null),
-		...(request.requireDifferentApprover ? { requireDifferentApprover: true } : null),
+		...(requireDifferent === true || defaults.requireDifferentApprover
+			? { requireDifferentApprover: true }
+			: null),
 	};
 }
 
@@ -1574,11 +1466,7 @@ function parseBoolLike(value: unknown): boolean | undefined {
 	return undefined;
 }
 
-// The objects a step's pipeline produced, held apart from the serializable step result.
-// A rendered pipeline such as `llm.invoke | json` prints its items and returns an empty
-// stream, so the step's `json` is parsed back out of stdout and only carries what JSON can
-// express. A symbol key survives neither `JSON.stringify` nor `JSON.parse`, so this holds
-// exactly the items this process made, and no workflow input can put one here.
+// Preserve in-process billing marks when a renderer writes the items as JSON.
 const PIPELINE_SOURCE_ITEMS = Symbol("lobster.workflow.pipelineSourceItems");
 
 function attachPipelineSourceItems<T extends object>(target: T, items: unknown[]) {
@@ -1596,20 +1484,14 @@ function pipelineSourceItems(target: object | undefined): unknown[] | undefined 
 	return Array.isArray(items) ? items : undefined;
 }
 
-// The ledger of the run that invoked this one as a `workflow:` step. A composed run bills its
-// own steps and the composing run bills the output handed back to it, so a live call has to be
-// open in both ledgers for each of them to count it once. Read defensively: this arrives
-// through the same context object a caller supplies.
+// A child workflow reports live charges to its parent as well as its own ledger.
 function composingSpendLedger(ctx: RunContext): LlmSpendLedger | null {
 	const ledger = ctx._llmSpendLedger;
 	if (!ledger || typeof ledger !== "object") return null;
 	return typeof ledger.record === "function" && typeof ledger.claim === "function" ? ledger : null;
 }
 
-// An item this step held back: it may only be read against the ledger once every marked live
-// result accounted alongside it has settled the charge it opened. A `replay` carries the mark of
-// the call it stands in for; a `copy` lost the mark on its way through a stage that rebuilt it,
-// and sometimes the cache key with it.
+// A replay has private provenance. A JSON copy may retain only the usage numbers.
 type DeferredCharge = {
 	kind: "replay" | "copy";
 	stepId: string;
@@ -1620,18 +1502,7 @@ type DeferredCharge = {
 
 type BranchSpendBuffer = LlmSpendLedger & { release: () => void };
 
-/**
- * One `wait: "any"` branch's view of the run ledger. The race returns as soon as a branch
- * answers and leaves the others running, so a losing branch can pay a provider long after the
- * step settled. Writing that charge straight to the run ledger makes the workflow's own total
- * depend on how long the run happened to live afterwards: land before the run ends and the
- * discarded branch's spend is billed, land after and it is billed nowhere.
- *
- * So a branch opens its charges here instead, and only the winner releases them into the run.
- * The output of a losing branch is thrown away; its accounting goes with it. Reads pass
- * through, because they settle charges the run opened before the race and are made by the
- * workflow after a branch has returned, never from inside one.
- */
+// In a wait-any race, only the winner releases charges into the run ledger.
 function branchSpendBuffer(ledger: LlmSpendLedger): BranchSpendBuffer {
 	const held: Array<{ cacheKey: string; charge?: LlmChargeCost }> = [];
 	let released = false;
@@ -1655,12 +1526,7 @@ function branchSpendBuffer(ledger: LlmSpendLedger): BranchSpendBuffer {
 	};
 }
 
-/**
- * The run ledger seen by one step, so a charge opened inside it knows where it came from. A
- * composed run's charges reach the composing run through this too, which is why the step id is
- * overwritten rather than kept: in the parent's totals the spend belongs to the `workflow:`
- * step, not to whatever the child called its own.
- */
+// In the parent ledger, a child's calls belong to the step that invoked it.
 function stepScopedLedger(ledger: LlmSpendLedger, stepId: string): LlmSpendLedger {
 	return {
 		record: (cacheKey, charge) => ledger.record(cacheKey, { ...charge, stepId }),
@@ -1673,13 +1539,6 @@ function stepScopedLedger(ledger: LlmSpendLedger, stepId: string): LlmSpendLedge
 	};
 }
 
-/**
- * Bills the calls that ended the run unclaimed. An item is the usual carrier of usage, but a
- * renderer can consume the pipeline before a later stage emits items of its own, an `ask` gate
- * can swallow the only item, and a composed run can end on a step that carries none. The
- * charge outlives all three, and dropping it would leave real spend out of `_meta.cost` and
- * out of `cost_limit`.
- */
 function settleUnbilledCharges(costTracker: CostTracker, llmSpendLedger: LlmSpendLedger) {
 	for (const charge of llmSpendLedger.outstanding()) {
 		if (!charge.usage) continue;
@@ -1695,17 +1554,11 @@ function trackStepCost(
 	llmSpendLedger: LlmSpendLedger,
 	deferredCharges?: DeferredCharge[],
 ) {
-	// Bill the items the pipeline produced rather than the JSON re-read from its stdout: a
-	// renderer serializes them, and replay provenance does not survive that round trip. Steps
-	// without a pipeline (shell commands) have no such items and are read from `json` as before.
+	// Rendered JSON has lost its private provenance symbols.
 	const json = pipelineSourceItems(result) ?? result.json;
 	if (!json || typeof json !== "object") return;
 
-	// Replays wait for the live results accounted with them. Branches of one parallel step are
-	// billed in declaration order, so a cached replay declared before an identical `--refresh`
-	// branch would otherwise claim the charge that branch had just opened — and the live branch,
-	// billed whatever its own claim returns, would be billed for it too. One provider call, two
-	// charges, and a `cost_limit` tripped on spend that never happened.
+	// Settle live calls first, even if a parallel replay was declared before them.
 	const deferred = deferredCharges ?? [];
 	const items = Array.isArray(json) ? json : [json];
 	for (const item of items) {
@@ -1715,10 +1568,7 @@ function trackStepCost(
 		if (!usage || typeof usage !== "object") continue;
 		const modelValue = record.model;
 		const model = typeof modelValue === "string" ? modelValue : null;
-		// Provenance the LLM commands attach in-process, never a field in the JSON: a step that
-		// prints a replay-shaped object stays billed, so `cost_limit` cannot be evaded. A
-		// projection can drop the item's own mark while carrying its usage record across, so the
-		// record is read too — both marks are symbol keys built in this process.
+		// A projection may preserve only the usage object.
 		const provenance = llmProvenanceOf(record) ?? llmProvenanceOf(usage);
 		if (provenance) {
 			if (provenance.replayed) {
@@ -1731,19 +1581,12 @@ function trackStepCost(
 				});
 				continue;
 			}
-			// Settles the charge this live call opened -- the one that cost what this item cost,
-			// not merely the first under the key. A step retried after an attempt that failed
-			// after paying leaves more than one charge open, and they did not cost the same.
+			// Match the original live attempt when retries shared the same cache key.
 			const settled = llmSpendLedger.claim(provenance.cacheKey, {
 				model,
 				usage: usage as Record<string, unknown>,
 			});
-			// Bill what the provider was really asked for, not what the item says by the time it
-			// gets here. A pipeline can drop the model on the way -- `| pick usage` hands on the
-			// marked usage record without it -- or rewrite it, and the step is then priced at the
-			// wrong rate or at nothing at all while `cost_limit` reads the difference as room left.
-			// The charge the call opened is the same witness a replay is already billed from. A
-			// charge restored from resume state written before it carried a cost falls back.
+			// A projection may have dropped or rewritten the model used for pricing.
 			if (settled?.usage) {
 				costTracker.recordUsage(stepId, settled.model ?? null, settled.usage);
 				markLlmProvenanceReplayed(record);
@@ -1751,12 +1594,6 @@ function trackStepCost(
 				continue;
 			}
 		} else {
-			// No mark, but numbers: a stage that JSON round-trips the stream hands on a copy that
-			// kept `model` and `usage` and lost everything this process attached -- sometimes the
-			// cache key with it. Held back like a replay, and for the same reason: a copy that
-			// lost its key is read by cost alone, and until the marked results have settled their
-			// own charges an identical parallel call's charge is still open to be mistaken for
-			// the one this copy came from.
 			deferred.push({
 				kind: "copy",
 				stepId,
@@ -1774,20 +1611,7 @@ function trackStepCost(
 	if (!deferredCharges) settleDeferredCosts(costTracker, deferred, llmSpendLedger);
 }
 
-/**
- * Bills what a step held back, now that every marked live result accounted alongside them has
- * settled its own charge. Replays go first: one carries the mark of the call it stands in for,
- * which is better evidence than the cost a copy carries on its own.
- *
- * A replay carries the usage of the call that produced it, so counting it again charges a run
- * for tokens no provider was asked to spend. It is billed only when the call it replays is
- * still unpaid for: a step is costed once it succeeds, so a step that failed after its LLM
- * call and was retried leaves its real spend riding on the replay the retry produced.
- *
- * A copy is billed either way — it is a record of a call, and nothing in a JSON payload can be
- * trusted to say otherwise — but the ledger still decides whether it settles a charge, so the
- * step settlement does not add a second record of the same call.
- */
+// Match replays by private identity before matching unmarked copies by cost.
 function settleDeferredCosts(
 	costTracker: CostTracker,
 	deferred: DeferredCharge[],
@@ -1797,12 +1621,8 @@ function settleDeferredCosts(
 		if (replay.kind !== "replay" || replay.cacheKey === null) continue;
 		const settled = llmSpendLedger.claim(replay.cacheKey);
 		if (!settled) continue;
-		// Bill what the call this settles actually cost, not what the replay carries. Identical
-		// calls that raced on a cold cache are separate charges under one key, and every replay
-		// of them repeats whichever single answer was stored -- so costing each replay by its
-		// own copy reports all of those calls at the price of the one that won the cache write.
-		// A charge restored from resume state written before it carried a cost falls back.
-		const cost = typeof settled === "object" && settled.usage ? settled : null;
+		// Racing cold-cache calls can have different prices. Older checkpoints lack usage.
+		const cost = settled.usage ? settled : null;
 		costTracker.recordUsage(
 			replay.stepId,
 			cost ? (cost.model ?? null) : replay.model,
@@ -2034,7 +1854,6 @@ async function runShellCommand({
 	killSignal?: NodeJS.Signals | (() => NodeJS.Signals | undefined);
 }) {
 	signal?.throwIfAborted();
-	signal?.throwIfAborted();
 	const { stdout, stderr, code } = await runAbortableProcess({
 		shellCommand: command,
 		env,
@@ -2075,7 +1894,6 @@ async function runPipelineStep({
 	resume?: {
 		pipelineInput: WorkflowPipelineInputResumeState;
 		response: unknown;
-		onConsumed?: () => Promise<void>;
 	};
 	requestInputEnabled?: boolean;
 	onExecutionStart?: () => void | Promise<void>;
@@ -2130,7 +1948,6 @@ async function runPipelineStep({
 			? {
 					state: resume.pipelineInput.commandInput,
 					response: resume.response,
-					onConsumed: resume.onConsumed,
 				}
 			: undefined,
 		onExecutionStart,
@@ -2218,39 +2035,9 @@ function createSyntheticStepResult(stepId: string, value: unknown): WorkflowStep
 	};
 }
 
-function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
-	if (!signal) {
-		return new Promise((resolve) => setTimeout(resolve, ms));
-	}
-	return new Promise((resolve, reject) => {
-		if (signal.aborted) {
-			reject(signal.reason ?? new DOMException("The operation was aborted.", "AbortError"));
-			return;
-		}
-		let timer: ReturnType<typeof setTimeout>;
-		const onAbort = () => {
-			clearTimeout(timer);
-			reject(signal.reason ?? new DOMException("The operation was aborted.", "AbortError"));
-		};
-		timer = setTimeout(() => {
-			signal.removeEventListener("abort", onAbort);
-			resolve();
-		}, ms);
-		signal.addEventListener("abort", onAbort, { once: true });
-	});
-}
-
-function* inputValueToItems(value: unknown) {
-	if (value === null || value === undefined) return;
-	if (Array.isArray(value)) {
-		for (const item of value) yield item;
-		return;
-	}
-	yield value;
-}
-
 function inputValueToPipelineItems(value: unknown) {
-	return [...inputValueToItems(value)];
+	if (value === null || value === undefined) return [];
+	return Array.isArray(value) ? [...value] : [value];
 }
 
 function serializePipelineItemsToStdout(items: unknown[]) {

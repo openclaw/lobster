@@ -1,5 +1,5 @@
 import { markLlmItem } from "../../core/llm_accounting.js";
-import type { LlmChargeCost, LlmSpendLedger, LlmProvenance } from "../../core/llm_accounting.js";
+import type { LlmSpendLedger, LlmProvenance } from "../../core/llm_accounting.js";
 import path from "node:path";
 import { promises as fsp } from "node:fs";
 import { createHash } from "node:crypto";
@@ -28,9 +28,6 @@ const DEFAULT_MAX_VALIDATION_RETRIES = 1;
 const STATE_VERSION = 1;
 // Identity version of the response cache key. See computeCacheKey.
 const CACHE_KEY_VERSION = 2;
-
-type BuiltInProvider = "openclaw" | "pi" | "http";
-type SupportedProvider = BuiltInProvider | string;
 
 type LlmResponseEnvelope = {
 	ok: boolean;
@@ -77,23 +74,13 @@ type NormalizedInvocationItem = {
 	attemptCount: number;
 };
 
-/**
- * Opens a charge for a live call, and only for one that costs something. An answer that reports
- * no usage is billed nowhere however many times it is replayed, so a charge for it would sit in
- * the ledger with nothing to settle it -- and would be handed to the next caller with a real
- * call to account for, leaving that one's charge open to be billed a second time.
- */
-function recordLiveCharge(ctx: any, cacheKey: string, item: NormalizedInvocationItem | undefined) {
-	const cost = chargeCostOf(item);
-	if (!cost) return;
-	ledgerFrom(ctx)?.record(cacheKey, cost);
-}
-
-/** The cost of a live call, read from the item this module just built for it. */
-function chargeCostOf(item: NormalizedInvocationItem | undefined): LlmChargeCost | undefined {
-	const usage = item?.usage;
-	if (!usage || typeof usage !== "object") return undefined;
-	return { model: typeof item?.model === "string" ? item.model : null, usage };
+// Calls with no reported usage must not consume a later priced charge.
+function recordLiveCharge(ctx: any, cacheKey: string, item: NormalizedInvocationItem) {
+	if (!item.usage || typeof item.usage !== "object") return;
+	ledgerFrom(ctx)?.record(cacheKey, {
+		model: typeof item.model === "string" ? item.model : null,
+		usage: item.usage,
+	});
 }
 
 function ledgerFrom(ctx: any): LlmSpendLedger | null {
@@ -110,57 +97,32 @@ type CacheEntry = {
 
 type CommandConfig = {
 	name: string;
-	itemKind: string;
-	stateType: string;
-	cacheNamespace: string;
-	defaultProvider?: SupportedProvider | null;
+	defaultProvider?: string | null;
 	description: string;
 	helpTitle: string;
 	helpConfig: string[];
 	helpExamples: string[];
-	sourceForProvider?: (provider: SupportedProvider) => string;
-	legacyEnvCompat?: boolean;
+	source?: string;
+};
+
+type Invocation = {
+	payload: Record<string, any>;
+	signal?: AbortSignal;
+	assertInvocationCurrent?: () => void;
 };
 
 type Adapter = {
-	provider: SupportedProvider;
 	source: string;
-	invoke: (params: {
-		env: any;
-		args: any;
-		payload: Record<string, any>;
-		signal?: AbortSignal;
-		assertInvocationCurrent?: () => void;
-	}) => Promise<LlmResponseEnvelope>;
+	invoke: (params: Invocation) => Promise<LlmResponseEnvelope>;
 };
 
-type DirectAdapter =
-	| ((params: {
-			env: any;
-			args: any;
-			payload: Record<string, any>;
-			ctx: any;
-			signal?: AbortSignal;
-			assertInvocationCurrent?: () => void;
-	  }) => Promise<LlmResponseEnvelope>)
-	| {
-			source?: string;
-			invoke: (params: {
-				env: any;
-				args: any;
-				payload: Record<string, any>;
-				ctx: any;
-				signal?: AbortSignal;
-				assertInvocationCurrent?: () => void;
-			}) => Promise<LlmResponseEnvelope>;
-	  };
+type DirectInvoke = (
+	params: Invocation & { env: NodeJS.ProcessEnv; args: Record<string, unknown>; ctx: unknown },
+) => Promise<LlmResponseEnvelope>;
+type DirectAdapter = DirectInvoke | { source?: string; invoke: DirectInvoke };
 
 export const llmInvokeCommand = createLlmInvokeCommand({
 	name: "llm.invoke",
-	itemKind: "llm.invoke",
-	stateType: "llm.invoke",
-	cacheNamespace: "llm.invoke",
-	defaultProvider: null,
 	description: "Call a configured LLM adapter with typed payloads and caching",
 	helpTitle: "llm.invoke — call a configured LLM adapter with caching and schema validation",
 	helpConfig: [
@@ -176,17 +138,10 @@ export const llmInvokeCommand = createLlmInvokeCommand({
 		"cat artifacts.json | llm.invoke --provider pi --prompt 'Score each item'",
 		"... | llm.invoke --prompt 'Plan next steps' --output-schema '{\"type\":\"object\"}'",
 	],
-	sourceForProvider(provider) {
-		return provider;
-	},
-	legacyEnvCompat: true,
 });
 
 export const llmTaskInvokeCommand = createLlmInvokeCommand({
 	name: "llm_task.invoke",
-	itemKind: "llm_task.invoke",
-	stateType: "llm_task.invoke",
-	cacheNamespace: "llm_task.invoke",
 	defaultProvider: "openclaw",
 	description: "Backward-compatible alias for llm.invoke using the OpenClaw adapter",
 	helpTitle: "llm_task.invoke — backward-compatible alias for llm.invoke using OpenClaw",
@@ -199,13 +154,10 @@ export const llmTaskInvokeCommand = createLlmInvokeCommand({
 		"llm_task.invoke --model claude-3-sonnet --prompt 'Write summary'",
 		"cat artifacts.json | llm_task.invoke --prompt 'Score each item'",
 	],
-	sourceForProvider() {
-		return "clawd";
-	},
-	legacyEnvCompat: true,
+	source: "clawd",
 });
 
-export function createLlmInvokeCommand(config: CommandConfig): LobsterCommand {
+function createLlmInvokeCommand(config: CommandConfig): LobsterCommand {
 	return {
 		name: config.name,
 		meta: {
@@ -294,10 +246,10 @@ async function runLlmInvoke({
 	const prompt = extractPrompt(args);
 	if (!prompt) throw new Error(`${config.name} requires --prompt or positional text`);
 
-	const model = resolveModel(args, env, config.legacyEnvCompat);
+	const model = resolveEnvString(args.model, ["LOBSTER_LLM_MODEL", "LLM_TASK_MODEL"], env, "");
 	const schemaVersion = resolveEnvString(
 		args["schema-version"],
-		["LOBSTER_LLM_SCHEMA_VERSION", ...(config.legacyEnvCompat ? ["LLM_TASK_SCHEMA_VERSION"] : [])],
+		["LOBSTER_LLM_SCHEMA_VERSION", "LLM_TASK_SCHEMA_VERSION"],
 		env,
 		"v1",
 	);
@@ -311,10 +263,7 @@ async function runLlmInvoke({
 	const userOutputSchema = parseJsonObject(args["output-schema"], `${config.name} --output-schema`);
 	const maxValidationRetriesRaw =
 		args["max-validation-retries"] ??
-		getFirstEnv(env, [
-			"LOBSTER_LLM_VALIDATION_RETRIES",
-			...(config.legacyEnvCompat ? ["LLM_TASK_VALIDATION_RETRIES"] : []),
-		]);
+		getFirstEnv(env, ["LOBSTER_LLM_VALIDATION_RETRIES", "LLM_TASK_VALIDATION_RETRIES"]);
 	const maxValidationRetries = userOutputSchema
 		? Math.max(
 				0,
@@ -325,11 +274,7 @@ async function runLlmInvoke({
 		: 0;
 	const disableCache = flag(args["disable-cache"]);
 	const forceRefresh = flag(
-		args.refresh ??
-			getFirstEnv(env, [
-				"LOBSTER_LLM_FORCE_REFRESH",
-				...(config.legacyEnvCompat ? ["LLM_TASK_FORCE_REFRESH"] : []),
-			]),
+		args.refresh ?? getFirstEnv(env, ["LOBSTER_LLM_FORCE_REFRESH", "LLM_TASK_FORCE_REFRESH"]),
 	);
 	const stateKey = String(args["state-key"] ?? env.LOBSTER_RUN_STATE_KEY ?? "").trim() || null;
 
@@ -357,7 +302,7 @@ async function runLlmInvoke({
 		// Reading run state is I/O of unbounded duration; a signal that aborted
 		// during it must not be overtaken by the replay below.
 		throwIfCancelled(signal);
-		const reused = pickReusableState(stored, cacheKey, config.stateType);
+		const reused = pickReusableState(stored, cacheKey, config.name);
 		if (reused) {
 			const replay: LlmProvenance = { cacheKey, replayed: true };
 			return {
@@ -371,7 +316,7 @@ async function runLlmInvoke({
 	}
 
 	if (!disableCache && !forceRefresh) {
-		const cache = await readCacheEntry(env, cacheKey, config.cacheNamespace, ctx.signal);
+		const cache = await readCacheEntry(env, cacheKey, config.name, ctx.signal);
 		throwIfCancelled(signal);
 		if (cache) {
 			const replay: LlmProvenance = { cacheKey, replayed: true };
@@ -423,8 +368,6 @@ async function runLlmInvoke({
 			ctx.assertInvocationCurrent?.();
 			responseEnvelope = await abortable(
 				adapter.invoke({
-					env,
-					args,
 					payload,
 					signal: ctx.signal,
 					assertInvocationCurrent: ctx.assertInvocationCurrent,
@@ -456,26 +399,20 @@ async function runLlmInvoke({
 			artifactHashes,
 			source: adapter.source,
 			attempt,
-			itemKind: config.itemKind,
+			itemKind: config.name,
 		});
 		const live: LlmProvenance = { cacheKey, replayed: false };
 		for (const item of normalized) markLlmItem(item, live);
-		// The provider has answered and been paid, so the charge is opened here rather than at
-		// either of the returns below. An attempt the local validator rejects never reaches one
-		// of them -- it goes round the loop and asks again -- and its call was as real as the one
-		// that eventually satisfies the schema. Opening it here also puts it before the writes
-		// that store the answer: either can fail once run state already holds a replayable copy,
-		// and the retry that replays it must still find a charge to settle.
+		// Rejected attempts and failed cache writes can still incur provider charges.
 		recordLiveCharge(ctx, cacheKey, normalized[0]);
-
-		if (!validator) {
+		if (!validator || validator(normalized[0].output.data ?? null)) {
 			ctx.signal?.throwIfAborted();
 			await persistOutputs({
 				env,
 				stateKey,
 				cacheKey,
 				items: normalized,
-				stateType: config.stateType,
+				stateType: config.name,
 				signal: ctx.signal,
 				assertInvocationCurrent: ctx.assertInvocationCurrent,
 				afterStore: disableCache
@@ -485,33 +422,7 @@ async function runLlmInvoke({
 								env,
 								cacheKey,
 								normalized,
-								config.cacheNamespace,
-								ctx.signal,
-								ctx.assertInvocationCurrent,
-							),
-			});
-			return { output: streamOf(normalized) };
-		}
-
-		const structured = normalized[0]?.output?.data ?? null;
-		if (validator(structured)) {
-			ctx.signal?.throwIfAborted();
-			await persistOutputs({
-				env,
-				stateKey,
-				cacheKey,
-				items: normalized,
-				stateType: config.stateType,
-				signal: ctx.signal,
-				assertInvocationCurrent: ctx.assertInvocationCurrent,
-				afterStore: disableCache
-					? undefined
-					: () =>
-							writeCacheEntry(
-								env,
-								cacheKey,
-								normalized,
-								config.cacheNamespace,
+								config.name,
 								ctx.signal,
 								ctx.assertInvocationCurrent,
 							),
@@ -528,18 +439,7 @@ async function runLlmInvoke({
 	}
 }
 
-/**
- * Build the error a cancelled run rejects with.
- *
- * The workflow runner only treats an error named `AbortError` or coded
- * `ABORT_ERR` as cancellation; everything else follows the step's retry and
- * `on_error` policy. A host may abort with any reason it likes, so passing
- * `signal.reason` straight through means `controller.abort(new Error("stop"))`
- * leaves a cancelled step looking like an ordinary failure -- retried, or
- * swallowed by `on_error: continue` and reported as a successful run. Keep the
- * host's message and hang its reason off `cause`, but mark the rejection so the
- * runner recognizes it.
- */
+// Preserve the host's reason while identifying cancellation to workflow retry policies.
 function cancellationError(signal: AbortSignal): unknown {
 	const reason: any = signal.reason;
 	if (reason === undefined || reason === null) {
@@ -588,12 +488,7 @@ function abortable<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
 	});
 }
 
-function resolveProvider(
-	args: any,
-	env: any,
-	defaultProvider?: SupportedProvider | null,
-	ctx?: any,
-): SupportedProvider {
+function resolveProvider(args: any, env: any, defaultProvider?: string | null, ctx?: any): string {
 	const explicit = String(args.provider ?? env.LOBSTER_LLM_PROVIDER ?? "")
 		.trim()
 		.toLowerCase();
@@ -627,7 +522,7 @@ function resolveAdapter({
 	config,
 	ctx,
 }: {
-	provider: SupportedProvider;
+	provider: string;
 	env: any;
 	args: any;
 	config: CommandConfig;
@@ -637,7 +532,6 @@ function resolveAdapter({
 	if (direct) {
 		const invoke = typeof direct === "function" ? direct : direct.invoke;
 		return {
-			provider,
 			source: typeof direct === "function" ? provider : (direct.source ?? provider),
 			async invoke({ payload, signal, assertInvocationCurrent }) {
 				return invoke({ env, args, payload, ctx, signal, assertInvocationCurrent });
@@ -654,8 +548,7 @@ function resolveAdapter({
 		const endpoint = new URL("/tools/invoke", openclawUrl);
 		const token = String(args.token ?? env.OPENCLAW_TOKEN ?? env.CLAWD_TOKEN ?? "").trim();
 		return {
-			provider,
-			source: config.sourceForProvider?.(provider) ?? "openclaw",
+			source: config.source ?? provider,
 			async invoke({ payload, signal, assertInvocationCurrent }) {
 				return invokeOpenClawAdapter({
 					endpoint,
@@ -669,36 +562,13 @@ function resolveAdapter({
 		};
 	}
 
-	if (provider === "pi") {
-		const adapterUrl = String(env.LOBSTER_PI_LLM_ADAPTER_URL ?? "").trim();
-		if (!adapterUrl) {
-			throw new Error(`${config.name} requires LOBSTER_PI_LLM_ADAPTER_URL for provider=pi`);
-		}
-		const token = String(args.token ?? env.LOBSTER_PI_LLM_ADAPTER_TOKEN ?? "").trim();
-		return {
-			provider,
-			source: config.sourceForProvider?.(provider) ?? "pi",
-			async invoke({ payload, signal, assertInvocationCurrent }) {
-				return invokeHttpAdapter({
-					endpoint: buildAdapterEndpoint(adapterUrl),
-					maxResponseBytes,
-					token,
-					payload,
-					signal,
-					assertInvocationCurrent,
-				});
-			},
-		};
-	}
-
-	const adapterUrl = String(env.LOBSTER_LLM_ADAPTER_URL ?? "").trim();
-	if (!adapterUrl) {
-		throw new Error(`${config.name} requires LOBSTER_LLM_ADAPTER_URL for provider=http`);
-	}
-	const token = String(args.token ?? env.LOBSTER_LLM_ADAPTER_TOKEN ?? "").trim();
+	const urlKey = provider === "pi" ? "LOBSTER_PI_LLM_ADAPTER_URL" : "LOBSTER_LLM_ADAPTER_URL";
+	const tokenKey = provider === "pi" ? "LOBSTER_PI_LLM_ADAPTER_TOKEN" : "LOBSTER_LLM_ADAPTER_TOKEN";
+	const adapterUrl = String(env[urlKey] ?? "").trim();
+	if (!adapterUrl) throw new Error(`${config.name} requires ${urlKey} for provider=${provider}`);
+	const token = String(args.token ?? env[tokenKey] ?? "").trim();
 	return {
-		provider,
-		source: config.sourceForProvider?.(provider) ?? "http",
+		source: config.source ?? provider,
 		async invoke({ payload, signal, assertInvocationCurrent }) {
 			return invokeHttpAdapter({
 				endpoint: buildAdapterEndpoint(adapterUrl),
@@ -731,21 +601,33 @@ function buildAdapterEndpoint(rawUrl: string) {
 	return endpoint;
 }
 
-async function invokeOpenClawAdapter({
-	endpoint,
-	token,
-	payload,
-	signal,
-	maxResponseBytes,
-	assertInvocationCurrent,
-}: {
-	endpoint: URL;
-	token: string;
-	payload: any;
-	signal?: AbortSignal;
-	maxResponseBytes?: number;
-	assertInvocationCurrent?: () => void;
-}) {
+type HttpInvocation = Invocation & { endpoint: URL; token: string; maxResponseBytes?: number };
+
+async function postAdapterJson(
+	{ endpoint, token, signal, maxResponseBytes, assertInvocationCurrent }: HttpInvocation,
+	body: unknown,
+) {
+	assertInvocationCurrent?.();
+	const res = await fetch(endpoint, {
+		method: "POST",
+		signal,
+		headers: {
+			"content-type": "application/json",
+			...(token ? { authorization: `Bearer ${token}` } : null),
+		},
+		body: JSON.stringify(body),
+	});
+	const text = await readResponseTextCapped(res, maxResponseBytes);
+	if (!res.ok) throw new Error(`${res.status} ${res.statusText}: ${text.slice(0, 400)}`);
+	try {
+		return text ? JSON.parse(text) : null;
+	} catch {
+		throw new Error("Response was not JSON");
+	}
+}
+
+async function invokeOpenClawAdapter(request: HttpInvocation) {
+	const { payload } = request;
 	// Keep validation local: gateway schema errors discard the JSON needed for retries.
 	const prompt = [
 		payload.prompt,
@@ -756,39 +638,17 @@ async function invokeOpenClawAdapter({
 			? ["Correct the previous validation failure: " + JSON.stringify(payload.retryContext)]
 			: []),
 	].join("\n\n");
-	assertInvocationCurrent?.();
-	const res = await fetch(endpoint, {
-		method: "POST",
-		signal,
-		headers: {
-			"content-type": "application/json",
-			...(token ? { authorization: `Bearer ${token}` } : null),
+	const parsed = await postAdapterJson(request, {
+		tool: "llm-task",
+		action: "invoke",
+		args: {
+			prompt,
+			input: payload.artifacts,
+			model: payload.model,
+			temperature: payload.temperature,
+			maxTokens: payload.maxOutputTokens,
 		},
-		body: JSON.stringify({
-			tool: "llm-task",
-			action: "invoke",
-			args: {
-				prompt,
-				input: payload.artifacts,
-				model: payload.model,
-				temperature: payload.temperature,
-				maxTokens: payload.maxOutputTokens,
-			},
-		}),
 	});
-
-	const text = await readResponseTextCapped(res, maxResponseBytes);
-	if (!res.ok) {
-		throw new Error(`${res.status} ${res.statusText}: ${text.slice(0, 400)}`);
-	}
-
-	let parsed: any;
-	try {
-		parsed = text ? JSON.parse(text) : null;
-	} catch {
-		throw new Error("Response was not JSON");
-	}
-
 	if (parsed?.ok !== true) {
 		throw new Error(
 			"openclaw adapter error: " + (parsed?.error?.message ?? "Invalid gateway response"),
@@ -814,57 +674,12 @@ async function invokeOpenClawAdapter({
 	} satisfies LlmResponseEnvelope;
 }
 
-async function invokeHttpAdapter({
-	endpoint,
-	token,
-	payload,
-	signal,
-	maxResponseBytes,
-	assertInvocationCurrent,
-}: {
-	endpoint: URL;
-	token: string;
-	payload: any;
-	signal?: AbortSignal;
-	maxResponseBytes?: number;
-	assertInvocationCurrent?: () => void;
-}) {
-	assertInvocationCurrent?.();
-	const res = await fetch(endpoint, {
-		method: "POST",
-		signal,
-		headers: {
-			"content-type": "application/json",
-			...(token ? { authorization: `Bearer ${token}` } : null),
-		},
-		body: JSON.stringify(payload),
-	});
-
-	const text = await readResponseTextCapped(res, maxResponseBytes);
-	if (!res.ok) {
-		throw new Error(`${res.status} ${res.statusText}: ${text.slice(0, 400)}`);
-	}
-
-	let parsed: any;
-	try {
-		parsed = text ? JSON.parse(text) : null;
-	} catch {
-		throw new Error("Response was not JSON");
-	}
-
+async function invokeHttpAdapter(request: HttpInvocation) {
+	const parsed = await postAdapterJson(request, request.payload);
 	if (parsed && typeof parsed === "object" && !Array.isArray(parsed) && "ok" in parsed) {
 		return parsed as LlmResponseEnvelope;
 	}
 	return { ok: true, result: parsed } as LlmResponseEnvelope;
-}
-
-function resolveModel(args: any, env: any, legacyEnvCompat: boolean | undefined) {
-	return resolveEnvString(
-		args.model,
-		["LOBSTER_LLM_MODEL", ...(legacyEnvCompat ? ["LLM_TASK_MODEL"] : [])],
-		env,
-		"",
-	);
 }
 
 function resolveEnvString(raw: any, envKeys: string[], env: any, fallback: string) {
@@ -960,7 +775,7 @@ function computeCacheKey({
 	temperature,
 	maxOutputTokens,
 }: {
-	provider: SupportedProvider;
+	provider: string;
 	prompt: string;
 	model: string;
 	schemaVersion: string;
@@ -969,12 +784,7 @@ function computeCacheKey({
 	temperature: number | null;
 	maxOutputTokens: number | null;
 }) {
-	// `null` is the identity of an omitted parameter, distinct from any value a caller can
-	// pass, so an omitted request can never resolve to an entry written with an explicit one.
-	// The version separates this identity from the keys earlier releases wrote, where the two
-	// parameters were absent from the payload and a sampled answer therefore shared a key with
-	// an unsampled request. Bump it whenever the fields below change: entries under older
-	// versions become unreachable, which costs one re-invocation and never a wrong replay.
+	// Omitted sampling controls have a distinct identity. Bump CACHE_KEY_VERSION when the fields change.
 	const payload = {
 		cacheKeyVersion: CACHE_KEY_VERSION,
 		provider,
@@ -1011,22 +821,22 @@ function normalizeResult({
 	const output = result.output ?? {};
 	const item: NormalizedInvocationItem = {
 		kind: itemKind,
-		runId: (result.runId ?? null) as any,
-		prompt: (result.prompt ?? null) as any,
-		model: (result.model ?? null) as any,
+		runId: result.runId ?? null,
+		prompt: result.prompt ?? null,
+		model: result.model ?? null,
 		schemaVersion,
 		status: String(result.status ?? "completed"),
 		cacheKey,
 		artifactHashes,
 		output: {
-			format: (output.format ?? (output.data ? "json" : "text")) as any,
-			text: (output.text ?? null) as any,
-			data: (output.data ?? null) as any,
+			format: output.format ?? (output.data ? "json" : "text"),
+			text: output.text ?? null,
+			data: output.data ?? null,
 		},
-		usage: (result.usage ?? null) as any,
-		metadata: (result.metadata ?? null) as any,
-		warnings: (result.warnings ?? null) as any,
-		diagnostics: (result.diagnostics ?? null) as any,
+		usage: result.usage ?? null,
+		metadata: result.metadata ?? null,
+		warnings: result.warnings ?? null,
+		diagnostics: result.diagnostics ?? null,
 		createdAt: new Date().toISOString(),
 		source,
 		cached:
@@ -1076,7 +886,7 @@ async function persistOutputs({
 		value: record,
 		signal,
 		atomicWriteOptions: { assertInvocationCurrent },
-		afterStore: afterStore ? () => afterStore() : undefined,
+		afterStore,
 	});
 }
 

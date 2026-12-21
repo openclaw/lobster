@@ -94,10 +94,20 @@ function getValueByPath(value: unknown, pathValue: string) {
 	return current;
 }
 
+type ConditionOperator =
+	| "lparen"
+	| "rparen"
+	| "and"
+	| "or"
+	| "eq"
+	| "neq"
+	| "lt"
+	| "lte"
+	| "gt"
+	| "gte"
+	| "not";
 type ConditionToken =
-	| {
-			type: "lparen" | "rparen" | "and" | "or" | "eq" | "neq" | "lt" | "lte" | "gt" | "gte" | "not";
-	  }
+	| { type: ConditionOperator }
 	| { type: "step_ref"; value: { id: string; path: string } }
 	| { type: "string" | "number" | "boolean" | "null" | "identifier"; value: unknown };
 
@@ -238,6 +248,20 @@ function isPlainConditionObject(value: unknown): value is Record<string, unknown
 	return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
+const conditionOperators = new Map<string, ConditionOperator>([
+	["(", "lparen"],
+	[")", "rparen"],
+	["&&", "and"],
+	["||", "or"],
+	["==", "eq"],
+	["!=", "neq"],
+	["<=", "lte"],
+	[">=", "gte"],
+	["<", "lt"],
+	[">", "gt"],
+	["!", "not"],
+]);
+
 function tokenizeCondition(expression: string): ConditionToken[] {
 	const tokens: ConditionToken[] = [];
 	let index = 0;
@@ -248,61 +272,17 @@ function tokenizeCondition(expression: string): ConditionToken[] {
 			index += 1;
 			continue;
 		}
-		if (ch === "(") {
-			tokens.push({ type: "lparen" });
-			index += 1;
+		const pair =
+			index + 1 < expression.length
+				? conditionOperators.get(expression.slice(index, index + 2))
+				: undefined;
+		const operator = pair ?? conditionOperators.get(ch);
+		if (operator) {
+			tokens.push({ type: operator });
+			index += pair ? 2 : 1;
 			continue;
 		}
-		if (ch === ")") {
-			tokens.push({ type: "rparen" });
-			index += 1;
-			continue;
-		}
-		if (expression.startsWith("&&", index)) {
-			tokens.push({ type: "and" });
-			index += 2;
-			continue;
-		}
-		if (expression.startsWith("||", index)) {
-			tokens.push({ type: "or" });
-			index += 2;
-			continue;
-		}
-		if (expression.startsWith("==", index)) {
-			tokens.push({ type: "eq" });
-			index += 2;
-			continue;
-		}
-		if (expression.startsWith("!=", index)) {
-			tokens.push({ type: "neq" });
-			index += 2;
-			continue;
-		}
-		if (expression.startsWith("<=", index)) {
-			tokens.push({ type: "lte" });
-			index += 2;
-			continue;
-		}
-		if (expression.startsWith(">=", index)) {
-			tokens.push({ type: "gte" });
-			index += 2;
-			continue;
-		}
-		if (ch === "<") {
-			tokens.push({ type: "lt" });
-			index += 1;
-			continue;
-		}
-		if (ch === ">") {
-			tokens.push({ type: "gt" });
-			index += 1;
-			continue;
-		}
-		if (ch === "!") {
-			tokens.push({ type: "not" });
-			index += 1;
-			continue;
-		}
+
 		if (ch === "$") {
 			const matched = matchConditionStepRef(expression, index);
 			if (!matched) {
