@@ -1,4 +1,7 @@
-const unreadInput = new WeakMap<NodeJS.ReadableStream, string>();
+import { StringDecoder } from "node:string_decoder";
+
+// A chunk may end midway through a character on the line after this prompt.
+const unreadInput = new WeakMap<NodeJS.ReadableStream, { text: string; decoder: StringDecoder }>();
 type ObservableReadableStream = NodeJS.ReadableStream & {
 	readableEnded?: boolean;
 	destroyed?: boolean;
@@ -15,14 +18,16 @@ export function readLineFromStream(
 
 	return new Promise<string>((resolve, reject) => {
 		let settled = false;
-		let buf = unreadInput.get(stream) ?? "";
+		const pending = unreadInput.get(stream);
+		const decoder = pending?.decoder ?? new StringDecoder("utf8");
+		let buf = pending?.text ?? "";
 		unreadInput.delete(stream);
 		let timer: NodeJS.Timeout | null = null;
 
 		const cleanup = () => {
 			stream.off("data", onData);
 			stream.off("end", onEnd);
-			stream.off("close", onClose);
+			stream.off("close", onEnd);
 			stream.off("error", onError);
 			stream.pause();
 			signal?.removeEventListener("abort", onAbort);
@@ -47,31 +52,22 @@ export function readLineFromStream(
 		const consumeLine = () => {
 			const idx = buf.indexOf("\n");
 			if (idx === -1) return false;
-			unreadInput.set(stream, buf.slice(idx + 1));
+			unreadInput.set(stream, { text: buf.slice(idx + 1), decoder });
 			finish(buf.slice(0, idx));
 			return true;
 		};
 
 		const onData = (chunk: Buffer | string) => {
-			buf += Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk);
+			buf += Buffer.isBuffer(chunk) ? decoder.write(chunk) : String(chunk);
 			consumeLine();
-		};
-		const drainBuffered = () => {
-			let chunk: Buffer | string | null;
-			while (!settled && (chunk = stream.read()) !== null) onData(chunk);
 		};
 
 		const onEnd = () => {
-			drainBuffered();
-			if (settled) return;
-			unreadInput.delete(stream);
-			finish(buf);
-		};
-		const onClose = () => {
-			drainBuffered();
-			if (settled) return;
-			unreadInput.delete(stream);
-			finish(buf);
+			// Some closed pipes still have buffered bytes. read() also emits data.
+			stream.off("data", onData);
+			let chunk: Buffer | string | null;
+			while (!settled && (chunk = stream.read()) !== null) onData(chunk);
+			if (!settled) finish(buf + decoder.end());
 		};
 		const onError = (err: Error) => fail(err);
 		const onAbort = () => {
@@ -90,16 +86,16 @@ export function readLineFromStream(
 			}, timeoutMs);
 		}
 
-		stream.on("data", onData);
+		if (consumeLine()) return;
 		stream.on("end", onEnd);
-		stream.on("close", onClose);
+		stream.on("close", onEnd);
 		stream.on("error", onError);
 		signal?.addEventListener("abort", onAbort, { once: true });
-		drainBuffered();
-		if (!settled && !consumeLine()) {
-			if (observableStream.readableEnded || observableStream.destroyed || observableStream.closed)
-				onEnd();
-			else stream.resume();
+		if (observableStream.readableEnded || observableStream.destroyed || observableStream.closed) {
+			onEnd();
+			return;
 		}
+		stream.on("data", onData);
+		stream.resume();
 	});
 }
