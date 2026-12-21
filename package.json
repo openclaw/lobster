@@ -62,13 +62,13 @@
 		"yaml": "^2.9.1"
 	},
 	"devDependencies": {
-		"@types/node": "^22.20.7",
-		"oxfmt": "^0.82.0",
-		"oxlint": "^1.97.0",
-		"typescript": "^7.0.2"
+		"@types/node": "^22.20.8",
+		"oxfmt": "^0.83.0",
+		"oxlint": "^1.98.0",
+		"typescript": "^7.1.2"
 	},
 	"engines": {
 		"node": ">=22"
 	},
-	"packageManager": "pnpm@12.21.0"
+	"packageManager": "pnpm@12.30.1"
 }

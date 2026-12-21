@@ -4,7 +4,7 @@ All notable changes to Lobster will be documented in this file.
 
 ## Unreleased
 
-- Refresh Oxfmt to 0.82.0 and Oxlint to 1.97.0 while preserving the two-day dependency cooldown, Node.js 22 runtime floor, and fast-uri security override.
+- Update the fast-uri override to 4.2.4 and refresh Node.js 22/24 checks, pnpm, TypeScript, Oxfmt and Oxlint. The Node.js 22 floor and two-day dependency cooldown stay in place.
 
 - Define host-owned external approvals with private continuation credentials, trusted checkpoint binding, and fail-closed decision handling. Thanks @aaas-love-automation. #230
 
