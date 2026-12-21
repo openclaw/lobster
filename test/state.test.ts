@@ -347,12 +347,25 @@ test("deleteResumeStateWithRollback restores a published marker when parent sync
 	}
 });
 
-test("readStateJson surfaces malformed authoritative state", async () => {
+test("state readers name the file and retain the parser error for malformed authoritative state", async (t) => {
 	const tmp = mkdtempSync(path.join(os.tmpdir(), "lobster-state-corrupt-"));
+	t.after(() => fsp.rm(tmp, { recursive: true, force: true }));
 	const env = { LOBSTER_STATE_DIR: tmp };
-	await fsp.writeFile(path.join(tmp, "resume.json"), '{"partial"', "utf8");
+	const filePath = path.join(tmp, "resume.json");
+	await fsp.writeFile(filePath, '{"partial"', "utf8");
+	const getCmd = createDefaultRegistry().get("state.get");
 
-	await assert.rejects(() => readStateJson({ env, key: "resume" }), SyntaxError);
+	for (const read of [
+		() => readStateJson({ env, key: "resume" }),
+		() => getCmd.run({ input: streamOf([]), args: { _: ["resume"] }, ctx: { env } }),
+	]) {
+		await assert.rejects(read, (err: unknown) => {
+			assert.ok(err instanceof SyntaxError);
+			assert.ok(err.cause instanceof SyntaxError);
+			assert.equal(err.message, `${filePath}: ${err.cause.message}`);
+			return true;
+		});
+	}
 });
 
 test("writeFileAtomicExclusive creates private files without replacing existing targets", async () => {

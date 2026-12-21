@@ -75,6 +75,15 @@ export function isJsonSyntaxError(err) {
 	return err instanceof SyntaxError;
 }
 
+export function parseStateJson(filePath: string, text: string) {
+	try {
+		return JSON.parse(text);
+	} catch (err) {
+		if (!isJsonSyntaxError(err)) throw err;
+		throw new SyntaxError(`${filePath}: ${err.message}`, { cause: err });
+	}
+}
+
 async function waitForStateLock(signal?: AbortSignal) {
 	await new Promise<void>((resolve, reject) => {
 		const onAbort = () => {
@@ -367,7 +376,7 @@ export async function readStateJson({
 
 	try {
 		const text = await fsp.readFile(filePath, "utf8");
-		const value = JSON.parse(text);
+		const value = parseStateJson(filePath, text);
 		signal?.throwIfAborted();
 		return value;
 	} catch (err) {

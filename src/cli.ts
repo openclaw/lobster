@@ -480,16 +480,13 @@ function parseGraphArgs(argv: string[]) {
 		}
 
 		if (tok === "--format") {
-			const value = argv[i + 1];
-			if (value) {
-				format = value;
-				i++;
-			}
+			format = argv[i + 1] ?? "";
+			i++;
 			continue;
 		}
 
 		if (tok.startsWith("--format=")) {
-			format = tok.slice("--format=".length) || "mermaid";
+			format = tok.slice("--format=".length);
 			continue;
 		}
 
