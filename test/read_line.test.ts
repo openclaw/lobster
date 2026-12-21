@@ -1,8 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { once } from "node:events";
-import { EventEmitter } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { PassThrough } from "node:stream";
 
 import { readLineFromStream } from "../src/read_line.js";
@@ -35,6 +34,27 @@ test("readLineFromStream preserves the next line from a combined input chunk", a
 	input.end("yes\nno\n");
 	assert.equal(await first, "yes");
 	assert.equal(await readLineFromStream(input), "no");
+});
+
+test("a partial line buffered before the prompt is read once", async () => {
+	const input = new PassThrough();
+	input.write('{"city":"');
+	const line = readLineFromStream(input);
+	input.end('Vienna"}\n');
+	assert.equal(await line, '{"city":"Vienna"}');
+});
+
+test("split UTF-8 characters survive chunk boundaries and consecutive prompts", async () => {
+	const input = new PassThrough();
+	const first = readLineFromStream(input);
+	const bytes = Buffer.from("café\n東京");
+	input.write(bytes.subarray(0, 4));
+	await new Promise((resolve) => setImmediate(resolve));
+	input.write(bytes.subarray(4, 7));
+	assert.equal(await first, "café");
+	const second = readLineFromStream(input);
+	input.end(bytes.subarray(7));
+	assert.equal(await second, "東京");
 });
 
 test("readLineFromStream returns buffered input after a child pipe reaches EOF", async () => {

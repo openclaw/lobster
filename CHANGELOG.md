@@ -4,6 +4,8 @@ All notable changes to Lobster will be documented in this file.
 
 ## Unreleased
 
+- Read interactive replies exactly once when part of the line was already buffered, and preserve UTF-8 characters split across input chunks.
+
 - Reject missing and empty `lobster graph --format` values with exit code 2. Omitting the flag still selects Mermaid. Thanks @KrasimirKralev. #244
 
 - Include the file path in JSON parse errors from `state.get` and `lobster resume` while preserving the original syntax error. Thanks @KrasimirKralev. #245
