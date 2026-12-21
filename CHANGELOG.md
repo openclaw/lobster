@@ -4,6 +4,8 @@ All notable changes to Lobster will be documented in this file.
 
 ## Unreleased
 
+- Development: use the tiny AWS Crabbox class and automatic root disk sizing for routine checks.
+
 - Read interactive replies exactly once when part of the line was already buffered, and preserve UTF-8 characters split across input chunks.
 
 - Reject missing and empty `lobster graph --format` values with exit code 2. Omitting the flag still selects Mermaid. Thanks @KrasimirKralev. #244
