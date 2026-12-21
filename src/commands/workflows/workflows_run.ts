@@ -1,3 +1,4 @@
+import { drain, streamOf } from "../../streams.js";
 import { workflowRegistry } from "../../workflows/registry.js";
 import {
 	runGithubPrMonitorWorkflow,
@@ -29,11 +30,7 @@ export const workflowsRunCommand = {
 		return `workflows.run — run a named Lobster workflow\n\nUsage:\n  workflows.run --name <workflow> [--args-json '{...}']\n\nExample:\n  workflows.run --name github.pr.monitor.notify --args-json '{"repo":"openclaw/openclaw","pr":1152}'\n`;
 	},
 	async run({ input, args, ctx }) {
-		// Drain input.
-		for await (const _item of input) {
-			// no-op
-		}
-
+		await drain(input);
 		const name = args.name ?? args._[0];
 		if (!name) throw new Error("workflows.run requires --name");
 
@@ -49,10 +46,6 @@ export const workflowsRunCommand = {
 		}
 
 		const result = await runner({ args: workflowArgs, ctx });
-		return { output: asStream([result]) };
+		return { output: streamOf([result]) };
 	},
 };
-
-async function* asStream(items) {
-	for (const item of items) yield item;
-}

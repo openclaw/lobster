@@ -1,3 +1,4 @@
+import { streamOf } from "./streams.js";
 import { createJsonRenderer } from "./renderers/json.js";
 import type { LlmSpendLedger } from "./core/llm_accounting.js";
 import {
@@ -172,13 +173,17 @@ export async function runPipeline({
 		const terminalOutput = Boolean(result?.halt);
 		let stageHalted = Boolean(terminalOutput || (haltAfterStageOnAbort && signal?.aborted));
 		const output = result?.output;
-		if (Array.isArray(output)) {
-			stream = output;
+		if (!output || Array.isArray(output)) {
+			stream = output || [];
 			await finishStage();
-		} else if (output && idx < pipeline.length - 1 && !terminalOutput) {
-			commandActive = false;
-			inactiveReason = "requestInput cannot suspend from lazy output before downstream stages";
-			assertRequestInputResumeConsumed(stageResume);
+		} else {
+			if (idx < pipeline.length - 1 && !terminalOutput) {
+				commandActive = false;
+				inactiveReason = "requestInput cannot suspend from lazy output before downstream stages";
+				assertRequestInputResumeConsumed(stageResume);
+			}
+
+			// Both downstream and terminal reads can block on the same lazy iterator.
 			const trackedOutput = trackCommandOutput(
 				output,
 				() => {
@@ -191,27 +196,6 @@ export async function runPipeline({
 			stream = haltAfterStageOnAbort
 				? throwIfAbortedAfterDrain(trackedOutput, signal)
 				: trackedOutput;
-		} else {
-			if (output) {
-				const trackedOutput = trackCommandOutput(
-					output,
-					() => {
-						commandOutputStarted = true;
-					},
-					() => assertRequestInputResumeConsumed(stageResume),
-					(err) => assertNoUnconsumedResumeAfterError(stageResume, err),
-					finishStage,
-				);
-				// Terminal output is drained after the stage loop as well. It needs the
-				// same abort-aware read as a handoff, otherwise a stalled final iterator
-				// can prevent the tool cancellation from settling forever.
-				stream = haltAfterStageOnAbort
-					? throwIfAbortedAfterDrain(trackedOutput, signal)
-					: trackedOutput;
-			} else {
-				stream = [];
-				await finishStage();
-			}
 		}
 
 		stageHalted ||= Boolean(haltAfterStageOnAbort && signal?.aborted);
@@ -247,7 +231,7 @@ export async function runPipeline({
 			stage: pipeline[stageIndex],
 			inPlace: true,
 		};
-		stream = streamFromItems([err.request]);
+		stream = streamOf([err.request]);
 		return true;
 	}
 }
@@ -303,13 +287,7 @@ function formatStageArgs(args: Record<string, unknown>) {
 	return parts.join(", ");
 }
 
-/**
- * Wraps the stage renderer so the pipeline keeps the objects a renderer was handed. A renderer
- * writes them to stdout and returns no items, so a caller that reads the pipeline back from that
- * text only ever sees what JSON can express. Provenance a consumer must not take from the text
- * itself — whether an LLM result was replayed rather than paid for — lives on these originals.
- * They stay in this process and are never written or serialized.
- */
+// Keep the original objects because rendering to JSON discards private billing marks.
 function createRecordingJsonRenderer(stdout: any, collected: unknown[]) {
 	const renderer = createJsonRenderer(stdout);
 	return {
@@ -320,12 +298,6 @@ function createRecordingJsonRenderer(stdout: any, collected: unknown[]) {
 			return renderer.json(items);
 		},
 	};
-}
-
-function streamFromItems(items: unknown[]) {
-	return (async function* () {
-		for (const item of items) yield item;
-	})();
 }
 
 function throwIfAbortedAfterDrain(input: AsyncIterable<unknown>, signal?: AbortSignal) {

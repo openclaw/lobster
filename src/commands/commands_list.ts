@@ -1,3 +1,4 @@
+import { drain, streamOf } from "../streams.js";
 import type { CommandMeta, LobsterCommand } from "./types.js";
 
 function parseDescriptionFromHelp(helpText: string): string {
@@ -26,11 +27,7 @@ export const commandsListCommand: LobsterCommand = {
 		sideEffects: [],
 	} satisfies CommandMeta,
 	async run({ input, ctx }) {
-		// Drain input
-		for await (const _ of input) {
-			// no-op
-		}
-
+		await drain(input);
 		const names = ctx.registry.list();
 		const output = names.map((name) => {
 			const cmd = ctx.registry.get(name) as LobsterCommand | undefined;
@@ -46,10 +43,6 @@ export const commandsListCommand: LobsterCommand = {
 			};
 		});
 
-		return {
-			output: (async function* () {
-				for (const item of output) yield item;
-			})(),
-		};
+		return { output: streamOf(output) };
 	},
 };

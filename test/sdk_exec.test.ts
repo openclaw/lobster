@@ -9,8 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { Lobster } from "../src/sdk/Lobster.js";
-import { exec, shell } from "../src/sdk/primitives/exec.js";
-import { approve, runPipeline } from "../src/sdk/index.js";
+import { approve, exec, runPipeline } from "../src/sdk/index.js";
 
 function emptyInput() {
 	return (async function* () {})();
@@ -92,7 +91,7 @@ test("sdk shell abort signal kills a long-running child", async () => {
 		const controller = new AbortController();
 		const fixture = await nodeShellFixture(dir, longChildScript);
 		const pending = runAbortableStage(
-			shell(fixture.command, { json: false }),
+			exec(fixture.command, { shell: true, json: false }),
 			controller.signal,
 			dir,
 			fixture.env,
@@ -245,7 +244,7 @@ test(
 			const result = await new Lobster({
 				env: { ...process.env, ...fixture.env, LOBSTER_TEST_NODE: executable },
 			})
-				.pipe(shell(fixture.command, { cwd: dir }))
+				.pipe(exec(fixture.command, { shell: true, cwd: dir }))
 				.run();
 			assert.equal(result.ok, true);
 			assert.deepEqual(result.output, [await realpath(fixture.env.LOBSTER_TEST_SCRIPT)]);

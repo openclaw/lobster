@@ -17,14 +17,9 @@ export type RequestInputMetadata = {
 	signature: string;
 };
 
-export type CommandInputHistoryEntry = {
-	requestIndex: number;
-	metadata: RequestInputMetadata;
-	suspendedState?: unknown;
-	response: unknown;
-};
+type CommandInputHistoryEntry = CommandInputPendingRequest & { response: unknown };
 
-export type CommandInputPendingRequest = {
+type CommandInputPendingRequest = {
 	requestIndex: number;
 	metadata: RequestInputMetadata;
 	suspendedState?: unknown;
@@ -209,7 +204,7 @@ export function createStageRequestInput({
 			assertMetadataMatches(historical.requestIndex, historical.metadata, requestIndex, metadata);
 			assertSuspendedStateMatches(historical.suspendedState, requestedSuspendedState);
 			const response = snapshotJson(historical.response, "requestInput response");
-			validateRequestInputResponse(metadata.responseSchema, response, "requestInput");
+			validateRequestInputResponse(metadata.responseSchema, response);
 			requestIndex += 1;
 			await onResumedInput?.();
 			return response;
@@ -224,7 +219,7 @@ export function createStageRequestInput({
 			);
 			assertSuspendedStateMatches(resume.state.pending.suspendedState, requestedSuspendedState);
 			const response = snapshotJson(resume.response, "requestInput response");
-			validateRequestInputResponse(metadata.responseSchema, response, "requestInput");
+			validateRequestInputResponse(metadata.responseSchema, response);
 			const historyResponse = snapshotJson(response, "requestInput response");
 			await resume.onConsumed?.();
 			resume.consumed = true;
@@ -291,7 +286,7 @@ export function assertRequestInputResumeConsumed(resume?: CommandInputResume) {
 	}
 }
 
-export function snapshotRequestMetadata(params: RequestInputParams): RequestInputMetadata {
+function snapshotRequestMetadata(params: RequestInputParams): RequestInputMetadata {
 	validateRequestInputParams(params);
 	const responseSchema = snapshotJson(params.responseSchema, "requestInput responseSchema");
 	const defaults =
@@ -324,18 +319,18 @@ export function validateCommandInputState(value: unknown): CommandInputState {
 	return data as CommandInputState;
 }
 
-export function validateRequestInputResponse(schema: unknown, response: unknown, label: string) {
+function validateRequestInputResponse(schema: unknown, response: unknown) {
 	let validator;
 	try {
 		validator = compileCached(schema as any);
 	} catch {
-		throw new Error(`${label} response schema is invalid`);
+		throw new Error("requestInput response schema is invalid");
 	}
 	if (validator(response)) return;
 	const first = validator.errors?.[0];
 	const pathValue = first?.instancePath || "/";
 	const reason = first?.message ? ` ${first.message}` : "";
-	throw new Error(`${label} response failed schema validation at ${pathValue}:${reason}`);
+	throw new Error(`requestInput response failed schema validation at ${pathValue}:${reason}`);
 }
 
 function validateRequestInputParams(params: RequestInputParams) {
@@ -355,13 +350,17 @@ function validateRequestInputParams(params: RequestInputParams) {
 	}
 }
 
-function validatePending(value: unknown): asserts value is CommandInputPendingRequest {
+function validatePending(
+	value: unknown,
+	expectedIndex?: number,
+): asserts value is CommandInputPendingRequest {
 	if (!value || typeof value !== "object") throw new Error("Invalid pipeline resume state");
 	const data = value as Partial<CommandInputPendingRequest>;
 	if (
 		typeof data.requestIndex !== "number" ||
 		!Number.isInteger(data.requestIndex) ||
-		data.requestIndex < 0
+		data.requestIndex < 0 ||
+		(expectedIndex !== undefined && data.requestIndex !== expectedIndex)
 	) {
 		throw new Error("Invalid pipeline resume state");
 	}
@@ -372,13 +371,8 @@ function validatePending(value: unknown): asserts value is CommandInputPendingRe
 }
 
 function validateHistoryEntry(value: unknown, index: number) {
-	if (!value || typeof value !== "object") throw new Error("Invalid pipeline resume state");
-	const data = value as Partial<CommandInputHistoryEntry>;
-	if (data.requestIndex !== index) throw new Error("Invalid pipeline resume state");
-	validateStoredMetadata(data.metadata);
-	if (data.suspendedState !== undefined) {
-		snapshotJson(data.suspendedState, "requestInput suspendedState");
-	}
+	validatePending(value, index);
+	const data = value as CommandInputHistoryEntry;
 	if (data.response === undefined) throw new Error("Invalid pipeline resume state");
 	snapshotJson(data.response, "requestInput response");
 }
@@ -490,7 +484,7 @@ async function requestInputInteractively(ctx: any, metadata: RequestInputMetadat
 	} catch {
 		throw new Error("requestInput response must be valid JSON");
 	}
-	validateRequestInputResponse(metadata.responseSchema, response, "requestInput");
+	validateRequestInputResponse(metadata.responseSchema, response);
 	return snapshotJson(response, "requestInput response");
 }
 
@@ -512,10 +506,10 @@ async function closeIterator(
 }
 
 function toAsyncIterator(input: AsyncIterable<unknown> | Iterable<unknown>) {
-	if (typeof (input as any)[Symbol.asyncIterator] === "function") {
+	if (typeof (input as AsyncIterable<unknown>)[Symbol.asyncIterator] === "function") {
 		return (input as AsyncIterable<unknown>)[Symbol.asyncIterator]();
 	}
-	if (typeof (input as any)[Symbol.iterator] === "function") {
+	if (typeof (input as Iterable<unknown>)[Symbol.iterator] === "function") {
 		const iterator = (input as Iterable<unknown>)[Symbol.iterator]();
 		return {
 			async next() {

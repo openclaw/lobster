@@ -2,17 +2,6 @@ import { decodeToken, encodeToken } from "./token.js";
 import { decodeWorkflowResumePayload } from "./workflows/file.js";
 import { findStateKeyByApprovalId } from "./state/store.js";
 
-/**
- * Determine the resume payload kind from a state key prefix.
- * State keys use naming conventions: pipeline_resume_<uuid> or workflow_resume_<uuid>.
- */
-export function kindFromStateKey(stateKey: string): "pipeline-resume" | "workflow-file" {
-	if (stateKey.startsWith("pipeline_resume_")) return "pipeline-resume";
-	if (stateKey.startsWith("workflow_resume_")) return "workflow-file";
-	// Fallback for unknown prefixes — workflow-file is the original behavior
-	return "workflow-file";
-}
-
 export type PipelineResumePayload = {
 	protocolVersion: 1;
 	v: 1;
@@ -97,21 +86,14 @@ export function parseResumeArgs(argv) {
 		throw new Error("resume requires --approve yes|no, --response-json, or --cancel");
 	}
 
-	if (args.cancel) {
-		return {
-			token: args.token ? String(args.token) : null,
-			approvalId: args.approvalId ? String(args.approvalId) : null,
-			cancel: true,
-		};
-	}
-
+	const target = {
+		token: args.token ? String(args.token) : null,
+		approvalId: args.approvalId ? String(args.approvalId) : null,
+	};
+	if (args.cancel) return { ...target, cancel: true };
 	if (args.responseJson !== null) {
 		try {
-			return {
-				token: args.token ? String(args.token) : null,
-				approvalId: args.approvalId ? String(args.approvalId) : null,
-				response: JSON.parse(String(args.responseJson)),
-			};
+			return { ...target, response: JSON.parse(String(args.responseJson)) };
 		} catch {
 			throw new Error("resume --response-json must be valid JSON");
 		}
@@ -120,11 +102,7 @@ export function parseResumeArgs(argv) {
 	const decision = String(args.decision).toLowerCase();
 	if (!["yes", "y", "no", "n"].includes(decision))
 		throw new Error("resume --approve must be yes or no");
-	return {
-		token: args.token ? String(args.token) : null,
-		approvalId: args.approvalId ? String(args.approvalId) : null,
-		approved: decision === "yes" || decision === "y",
-	};
+	return { ...target, approved: decision === "yes" || decision === "y" };
 }
 
 function parseBooleanArg(value: string): boolean | null {
@@ -149,7 +127,8 @@ export async function resolveApprovalId(
 		throw new Error(`Approval ID "${approvalId}" not found or expired`);
 	}
 
-	const kind = kindFromStateKey(stateKey);
+	// Older workflow keys predate the workflow_resume_ prefix.
+	const kind = stateKey.startsWith("pipeline_resume_") ? "pipeline-resume" : "workflow-file";
 
 	return encodeToken({
 		protocolVersion: 1,

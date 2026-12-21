@@ -1,3 +1,4 @@
+import { streamOf } from "../../streams.js";
 import { markLlmItem } from "../../core/llm_accounting.js";
 import type { LlmSpendLedger, LlmProvenance } from "../../core/llm_accounting.js";
 import path from "node:path";
@@ -1001,8 +1002,4 @@ async function writeCacheEntry(
 function getCacheDir(env: any) {
 	if (env?.LOBSTER_CACHE_DIR) return String(env.LOBSTER_CACHE_DIR);
 	return path.join(process.cwd(), ".lobster-cache");
-}
-
-async function* streamOf(items: any[]) {
-	for (const item of items) yield item;
 }

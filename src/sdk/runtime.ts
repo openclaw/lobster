@@ -1,17 +1,5 @@
-/**
- * SDK Runtime - Executes Lobster pipelines
- *
- * This adapts SDK stages to the core runtime so command-level suspension rules
- * stay identical across CLI, tool mode, and SDK entry points.
- */
-
 import { runPipeline as runCorePipeline } from "../runtime.js";
 
-/**
- * Collect async iterable to array
- * @param {AsyncIterable} iterable
- * @returns {Promise<any[]>}
- */
 async function collectItems(iterable) {
 	const items = [];
 	for await (const item of iterable) {
@@ -43,15 +31,7 @@ function createNullWritable() {
 	};
 }
 
-/**
- * Run a pipeline of stages
- *
- * @param {Object} options
- * @param {Array<Function|Object>} options.stages - Pipeline stages
- * @param {Object} options.ctx - Execution context
- * @param {any[]} [options.input] - Initial input items
- * @returns {Promise<PipelineResult>}
- */
+// Adapt SDK stages to core commands so suspension and replay follow the same rules.
 export async function runPipelineInternal({
 	stages,
 	ctx,
@@ -120,9 +100,7 @@ export async function runPipelineInternal({
 	});
 }
 
-/**
- * Re-export for compatibility with CLI runtime
- */
+// The SDK entry point accepts a narrower set of options than the core runtime.
 export async function runPipeline({
 	pipeline,
 	registry,

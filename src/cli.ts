@@ -1,3 +1,4 @@
+import { resolveWorkflowFile, WORKFLOW_FILE_EXTENSIONS } from "./workflows/path.js";
 import { parsePipeline } from "./parser.js";
 import { createDefaultRegistry } from "./commands/registry.js";
 import { runPipeline } from "./runtime.js";
@@ -15,7 +16,7 @@ const USAGE_TOPICS = new Set(["run", "resume", "doctor", "version", "help"]);
 export async function runCli(argv) {
 	const cancellation = createCliCancellation();
 	try {
-		await runCliWithSignal(argv, cancellation.signal, cancellation.signal);
+		await runCliWithSignal(argv, cancellation.signal);
 	} finally {
 		if (cancellation.exitCode !== undefined) {
 			process.exitCode = cancellation.exitCode;
@@ -24,11 +25,13 @@ export async function runCli(argv) {
 	}
 }
 
-async function runCliWithSignal(
-	argv,
-	signal: AbortSignal,
-	forceTerminationSignal: AbortSignal = signal,
-) {
+type CliRequest = {
+	argv: string[];
+	registry: ReturnType<typeof createDefaultRegistry>;
+	signal: AbortSignal;
+};
+
+async function runCliWithSignal(argv: string[], signal: AbortSignal) {
 	const registry = createDefaultRegistry();
 
 	if (argv[0] === "graph") {
@@ -71,23 +74,10 @@ async function runCliWithSignal(
 		return;
 	}
 
-	if (argv[0] === "doctor") {
-		await handleDoctor({ argv: argv.slice(1), registry, signal, forceTerminationSignal });
-		return;
-	}
-
-	if (argv[0] === "run") {
-		await handleRun({ argv: argv.slice(1), registry, signal, forceTerminationSignal });
-		return;
-	}
-
-	if (argv[0] === "resume") {
-		await handleResume({ argv: argv.slice(1), registry, signal, forceTerminationSignal });
-		return;
-	}
-
-	// Default: treat argv as a pipeline string.
-	await handleRun({ argv, registry, signal, forceTerminationSignal });
+	const request = { argv: argv.slice(1), registry, signal };
+	if (argv[0] === "doctor") return handleDoctor(request);
+	if (argv[0] === "resume") return handleResume(request);
+	return handleRun(argv[0] === "run" ? request : { ...request, argv });
 }
 
 function createCliCancellation() {
@@ -131,7 +121,7 @@ function createCliCancellation() {
 }
 
 async function handleGraph({ argv }) {
-	const parsed = parseGraphArgs(argv);
+	const parsed = parseCliArgs(argv, "graph");
 	if (parsed.help) {
 		process.stdout.write(graphHelpText());
 		return;
@@ -185,18 +175,8 @@ function isWorkflowGraphFormat(value: string): value is WorkflowGraphFormat {
 	return value === "mermaid" || value === "dot" || value === "ascii";
 }
 
-async function handleRun({
-	argv,
-	registry,
-	signal,
-	forceTerminationSignal,
-}: {
-	argv;
-	registry;
-	signal: AbortSignal;
-	forceTerminationSignal: AbortSignal;
-}) {
-	const parsed = parseRunArgs(argv);
+async function handleRun({ argv, registry, signal }: CliRequest) {
+	const parsed = parseCliArgs(argv, "run");
 	const { mode, argsJson } = parsed;
 	const normalizedMode = normalizeMode(mode);
 	if (!normalizedMode) {
@@ -239,57 +219,21 @@ async function handleRun({
 					registry,
 					dryRun,
 					signal,
-					forceTerminationSignal,
+					forceTerminationSignal: signal,
 				},
 			});
 
-			if (normalizedMode === "tool") {
-				if (output.status === "needs_approval") {
-					writeToolEnvelope({
-						ok: true,
-						status: "needs_approval",
-						output: [],
-						requiresApproval: output.requiresApproval ?? null,
-						requiresInput: null,
-					});
-					return;
-				}
-
-				if (output.status === "needs_input") {
-					writeToolEnvelope({
-						ok: true,
-						status: "needs_input",
-						output: [],
-						requiresApproval: null,
-						requiresInput: output.requiresInput ?? null,
-					});
-					return;
-				}
-
-				writeToolEnvelope({
-					ok: true,
-					status: "ok",
-					output: output.output,
-					requiresApproval: null,
-					requiresInput: null,
-				});
-				return;
-			}
-
-			if (output.status === "needs_approval" || output.status === "needs_input") {
-				process.stdout.write(
-					JSON.stringify(
-						{
-							status: output.status,
-							output: [],
-							requiresApproval: output.requiresApproval ?? null,
-							requiresInput: output.requiresInput ?? null,
-						},
-						null,
-						2,
-					),
-				);
-				process.stdout.write("\n");
+			const paused = output.status === "needs_approval" || output.status === "needs_input";
+			if (normalizedMode === "tool" || paused) {
+				const result = {
+					status: paused ? output.status : "ok",
+					output: paused ? [] : output.output,
+					requiresApproval:
+						output.status === "needs_approval" ? (output.requiresApproval ?? null) : null,
+					requiresInput: output.status === "needs_input" ? (output.requiresInput ?? null) : null,
+				};
+				if (normalizedMode === "tool") writeToolEnvelope({ ok: true, ...result });
+				else process.stdout.write(JSON.stringify(result, null, 2) + "\n");
 				return;
 			}
 
@@ -327,7 +271,7 @@ async function handleRun({
 			renderOutput: normalizedMode !== "tool",
 			dryRun,
 			signal,
-			forceTerminationSignal,
+			forceTerminationSignal: signal,
 			haltAfterStageOnAbort: true,
 		});
 
@@ -374,7 +318,7 @@ function reportRunError(
 	process.exitCode = type === "parse_error" ? 2 : 1;
 }
 
-async function prepareRunTarget(parsed: ReturnType<typeof parseRunArgs>) {
+async function prepareRunTarget(parsed: ReturnType<typeof parseCliArgs>) {
 	const { rest, filePath, dryRun } = await resolveRunTarget(parsed);
 	const workflowFile = filePath
 		? await resolveWorkflowFile(filePath)
@@ -388,127 +332,44 @@ function isPipelineInputRequest(items) {
 	);
 }
 
-function parseRunArgs(argv) {
-	const rest = [];
-	let mode = "human";
-	let filePath = null;
-	let argsJson = null;
-	let dryRun = false;
-
-	for (let i = 0; i < argv.length; i++) {
-		const tok = argv[i];
-
-		// Treat --dry-run as a Lobster flag only before positional command/pipeline
-		// args begin. Once rest has started, the token may belong to the command.
-		// Trailing workflow-file --dry-run is handled later after we can prove the
-		// first positional token is actually a workflow file.
-		if (tok === "--dry-run" && rest.length === 0) {
-			dryRun = true;
-			continue;
-		}
-
-		if (tok === "--mode") {
-			mode = argv[i + 1] ?? "";
-			i++;
-			continue;
-		}
-
-		if (tok.startsWith("--mode=")) {
-			mode = tok.slice("--mode=".length);
-			continue;
-		}
-
-		if (tok === "--file") {
-			const value = argv[i + 1];
-			if (value) {
-				filePath = value;
-				i++;
-			}
-			continue;
-		}
-
-		if (tok.startsWith("--file=")) {
-			filePath = tok.slice("--file=".length);
-			continue;
-		}
-
-		if (tok === "--args-json") {
-			// An empty or missing value is rejected later instead of falling back to defaults.
-			argsJson = argv[i + 1] ?? "";
-			i++;
-			continue;
-		}
-
-		if (tok.startsWith("--args-json=")) {
-			argsJson = tok.slice("--args-json=".length);
-			continue;
-		}
-
-		rest.push(tok);
-	}
-
-	return { mode, rest, filePath, argsJson, dryRun };
-}
-
-function parseGraphArgs(argv: string[]) {
+function parseCliArgs(argv: string[], command: "run" | "graph") {
 	const rest: string[] = [];
-	let filePath: string | null = null;
+	let mode = "human";
 	let format = "mermaid";
+	let filePath: string | null = null;
 	let argsJson: string | null = null;
+	let dryRun = false;
 	let help = false;
 
 	for (let i = 0; i < argv.length; i++) {
 		const tok = argv[i];
-
-		if (tok === "-h" || tok === "--help") {
-			help = true;
-			continue;
-		}
-
 		if (tok === "--file") {
-			const value = argv[i + 1];
-			if (value) {
-				filePath = value;
-				i++;
-			}
-			continue;
-		}
-
-		if (tok.startsWith("--file=")) {
+			if (argv[i + 1]) filePath = argv[++i];
+		} else if (tok.startsWith("--file=")) {
 			filePath = tok.slice("--file=".length);
-			continue;
-		}
-
-		if (tok === "--format") {
-			format = argv[i + 1] ?? "";
-			i++;
-			continue;
-		}
-
-		if (tok.startsWith("--format=")) {
-			format = tok.slice("--format=".length);
-			continue;
-		}
-
-		if (tok === "--args-json") {
-			// An empty or missing value is rejected later instead of falling back to defaults.
-			argsJson = argv[i + 1] ?? "";
-			i++;
-			continue;
-		}
-
-		if (tok.startsWith("--args-json=")) {
+		} else if (tok === "--args-json") {
+			argsJson = argv[++i] ?? "";
+		} else if (tok.startsWith("--args-json=")) {
 			argsJson = tok.slice("--args-json=".length);
-			continue;
+		} else if (command === "graph" && (tok === "-h" || tok === "--help")) {
+			help = true;
+		} else if (command === "graph" && tok === "--format") {
+			format = argv[++i] ?? "";
+		} else if (command === "graph" && tok.startsWith("--format=")) {
+			format = tok.slice("--format=".length);
+		} else if (command === "run" && tok === "--mode") {
+			mode = argv[++i] ?? "";
+		} else if (command === "run" && tok.startsWith("--mode=")) {
+			mode = tok.slice("--mode=".length);
+		} else if (command === "run" && tok === "--dry-run" && !rest.length) {
+			// After a positional argument this may belong to a pipeline stage.
+			dryRun = true;
+		} else {
+			rest.push(tok);
 		}
-
-		rest.push(tok);
 	}
-
-	if (!filePath && rest.length > 0) {
-		filePath = rest[0];
-	}
-	return { filePath, format, argsJson, help };
+	if (command === "graph" && !filePath && rest.length) filePath = rest[0];
+	return { mode, format, filePath, argsJson, dryRun, help, rest };
 }
 
 async function resolveRunTarget(parsed: {
@@ -546,8 +407,6 @@ async function detectWorkflowFile(rest) {
 	}
 }
 
-const WORKFLOW_FILE_EXTENSIONS = [".lobster", ".yaml", ".yml", ".json"];
-
 // Command names never contain a path separator or end in a workflow extension.
 function isWorkflowPathLike(token: string) {
 	if (/[\s|]/.test(token) || token.startsWith("-")) return false;
@@ -555,32 +414,7 @@ function isWorkflowPathLike(token: string) {
 	return /[\\/]/.test(token) || WORKFLOW_FILE_EXTENSIONS.some((ext) => lower.endsWith(ext));
 }
 
-async function resolveWorkflowFile(candidate) {
-	const { promises: fsp } = await import("node:fs");
-	const { resolve, extname, isAbsolute } = await import("node:path");
-	const resolved = isAbsolute(candidate) ? candidate : resolve(process.cwd(), candidate);
-	const stat = await fsp.stat(resolved);
-	if (!stat.isFile()) throw new Error("Workflow path is not a file");
-
-	const ext = extname(resolved).toLowerCase();
-	if (!WORKFLOW_FILE_EXTENSIONS.includes(ext)) {
-		throw new Error("Workflow file must end in .lobster, .yaml, .yml, or .json");
-	}
-
-	return resolved;
-}
-
-async function handleResume({
-	argv,
-	registry,
-	signal,
-	forceTerminationSignal,
-}: {
-	argv;
-	registry;
-	signal: AbortSignal;
-	forceTerminationSignal: AbortSignal;
-}) {
+async function handleResume({ argv, registry, signal }: CliRequest) {
 	let parsed;
 	try {
 		parsed = parseResumeArgs(argv);
@@ -610,7 +444,7 @@ async function handleResume({
 				stderr: process.stderr,
 				registry,
 				signal,
-				forceTerminationSignal,
+				forceTerminationSignal: signal,
 			},
 		});
 	} catch (err: any) {
@@ -636,44 +470,25 @@ async function readVersion() {
 	return pkg.version ?? "0.0.0";
 }
 
-async function handleDoctor({
-	argv,
-	registry,
-	signal,
-	forceTerminationSignal,
-}: {
-	argv;
-	registry;
-	signal: AbortSignal;
-	forceTerminationSignal: AbortSignal;
-}) {
-	const mode = "tool";
-	const pipeline = "exec --json --shell 'echo [1]'";
-	const output: any = await (async () => {
-		try {
-			const parsed = parsePipeline(pipeline);
-			return await runPipeline({
-				pipeline: parsed,
-				registry,
-				input: [],
-				stdin: process.stdin,
-				stdout: process.stdout,
-				stderr: process.stderr,
-				env: process.env,
-				mode,
-				signal,
-				forceTerminationSignal,
-				haltAfterStageOnAbort: true,
-			});
-		} catch (err: any) {
-			return { error: err };
-		}
-	})();
-
-	if (output?.error) {
+async function handleDoctor({ argv, registry, signal }: CliRequest) {
+	try {
+		await runPipeline({
+			pipeline: parsePipeline("exec --json --shell 'echo [1]'"),
+			registry,
+			input: [],
+			stdin: process.stdin,
+			stdout: process.stdout,
+			stderr: process.stderr,
+			env: process.env,
+			mode: "tool",
+			signal,
+			forceTerminationSignal: signal,
+			haltAfterStageOnAbort: true,
+		});
+	} catch (err) {
 		writeToolEnvelope({
 			ok: false,
-			error: { type: "doctor_error", message: output.error?.message ?? String(output.error) },
+			error: { type: "doctor_error", message: err?.message ?? String(err) },
 		});
 		process.exitCode = 1;
 		return;

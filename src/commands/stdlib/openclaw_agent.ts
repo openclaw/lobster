@@ -1,10 +1,11 @@
+import { streamOf } from "../../streams.js";
 import { runAbortableProcess } from "../../abortable_process.js";
 import { renderTemplate } from "../../core/template.js";
 import type { LobsterCommand } from "../types.js";
 
 const OPENCLAW_AGENT_MAX_OUTPUT_BYTES = 10 * 1024 * 1024;
 
-type AgentCliRunner = (params: {
+type AgentCliParams = {
 	executable: string;
 	argv: string[];
 	cwd: string;
@@ -12,7 +13,8 @@ type AgentCliRunner = (params: {
 	signal?: AbortSignal;
 	assertInvocationCurrent?: () => void;
 	forceTerminationSignal?: AbortSignal;
-}) => Promise<unknown>;
+};
+type AgentCliRunner = (params: AgentCliParams) => Promise<unknown>;
 
 export const openclawAgentCommand = createOpenClawAgentCommand();
 
@@ -137,15 +139,7 @@ export function createOpenClawAgentCommand(
 	};
 }
 
-export function runOpenClawAgentCli(params: {
-	executable: string;
-	argv: string[];
-	cwd: string;
-	env: NodeJS.ProcessEnv;
-	signal?: AbortSignal;
-	assertInvocationCurrent?: () => void;
-	forceTerminationSignal?: AbortSignal;
-}): Promise<unknown> {
+export function runOpenClawAgentCli(params: AgentCliParams): Promise<unknown> {
 	return runAbortableProcess({
 		command: params.executable,
 		argv: params.argv,
@@ -194,8 +188,4 @@ function optionalString(value: unknown): string | undefined {
 
 function pushOption(argv: string[], name: string, value: string | undefined): void {
 	if (value !== undefined) argv.push(name, value);
-}
-
-async function* streamOf(items: unknown[]) {
-	for (const item of items) yield item;
 }

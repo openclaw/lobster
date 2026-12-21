@@ -1,24 +1,6 @@
-/**
- * Approve primitive - Creates a hard halt point requiring human approval
- *
- * @example
- * import { Lobster, approve } from '@clawdbot/lobster';
- *
- * new Lobster()
- *   .pipe(fetchEmails())
- *   .pipe(approve({ prompt: 'Send these replies?' }))
- *   .pipe(sendReplies())
- */
+import { streamOf } from "../../streams.js";
 
-/**
- * Create an approval stage
- *
- * @param {Object} [options]
- * @param {string} [options.prompt='Approve?'] - Prompt to show user
- * @param {boolean} [options.preview=true] - Include items in approval request
- * @returns {Object} Stage object with run method
- */
-export function approve(options: any = {}) {
+export function approve(options: { prompt?: string; preview?: boolean } = {}) {
 	const prompt = options.prompt ?? "Approve?";
 	const preview = options.preview !== false;
 
@@ -32,17 +14,16 @@ export function approve(options: any = {}) {
 				items.push(item);
 			}
 
-			// In SDK mode, always emit approval request and halt
 			return {
 				halt: true,
-				output: (async function* () {
-					yield {
+				output: streamOf([
+					{
 						type: "approval_request",
 						prompt,
 						items: preview ? items : [],
 						itemCount: items.length,
-					};
-				})(),
+					},
+				]),
 			};
 		},
 	};

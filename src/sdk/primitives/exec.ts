@@ -1,15 +1,5 @@
 import { tokenizeCommand } from "../../command_tokens.js";
-/**
- * Exec primitive - Execute shell commands and return JSON output
- *
- * @example
- * import { Lobster, exec } from '@clawdbot/lobster';
- *
- * new Lobster()
- *   .pipe(exec('gh pr view 123 --repo owner/repo --json title,url'))
- *   .pipe(items => items.filter(e => e.unread))
- */
-
+import { drain, streamOf } from "../../streams.js";
 import { runAbortableProcess } from "../../abortable_process.js";
 
 function parseCommand(command: string) {
@@ -17,17 +7,10 @@ function parseCommand(command: string) {
 	return { command: executable, argv };
 }
 
-/**
- * Create an exec stage
- *
- * @param {string} cmdString - Command to execute
- * @param {Object} [options]
- * @param {boolean} [options.json=true] - Parse output as JSON
- * @param {boolean} [options.shell=false] - Use shell execution
- * @param {string} [options.cwd] - Working directory
- * @returns {Object} Stage object with run method
- */
-export function exec(cmdString, options: any = {}) {
+export function exec(
+	cmdString: string,
+	options: { json?: boolean; shell?: boolean; cwd?: string } = {},
+) {
 	const parseJson = options.json !== false;
 	const useShell = options.shell === true;
 	const cwd = options.cwd ?? process.cwd();
@@ -37,11 +20,7 @@ export function exec(cmdString, options: any = {}) {
 		command: cmdString,
 
 		async run({ input, ctx }) {
-			// Drain input (exec doesn't use input stream)
-			for await (const _item of input) {
-				// no-op
-			}
-
+			await drain(input);
 			const env = ctx.env ?? process.env;
 			const invocation = useShell ? { shellCommand: cmdString } : parseCommand(cmdString);
 			const command = "command" in invocation ? invocation.command : cmdString;
@@ -59,7 +38,6 @@ export function exec(cmdString, options: any = {}) {
 				throw new Error(`${command} exited with code ${code}: ${stderr.trim() || stdout.trim()}`);
 			}
 
-			// Parse output
 			let output;
 			if (parseJson) {
 				try {
@@ -71,28 +49,7 @@ export function exec(cmdString, options: any = {}) {
 				output = stdout;
 			}
 
-			// Normalize to array
-			const items = Array.isArray(output) ? output : [output];
-
-			return {
-				output: (async function* () {
-					for (const item of items) {
-						yield item;
-					}
-				})(),
-			};
+			return { output: streamOf(Array.isArray(output) ? output : [output]) };
 		},
 	};
-}
-
-/**
- * Create an exec stage that runs in shell mode
- * Convenience wrapper for exec(cmd, { shell: true })
- *
- * @param {string} cmdString
- * @param {Object} [options]
- * @returns {Object}
- */
-export function shell(cmdString, options = {}) {
-	return exec(cmdString, { ...options, shell: true });
 }
