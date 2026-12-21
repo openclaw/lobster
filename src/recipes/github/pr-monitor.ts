@@ -1,33 +1,8 @@
 import { buildPrChangeSummary, formatPrChangeMessage } from "./snapshot.js";
-/**
- * GitHub PR Monitor Recipe - Track PR changes over time
- *
- * @example
- * import { prMonitor, prMonitorNotify } from '@clawdbot/lobster/recipes/github';
- *
- * // Full PR state with diff
- * const result = await prMonitor({ repo: 'owner/repo', pr: 123 }).run();
- *
- * // Compact notification when changed
- * const notify = await prMonitorNotify({ repo: 'owner/repo', pr: 123 }).run();
- */
-
 import { Lobster } from "../../sdk/index.js";
 import { diffLast } from "../../sdk/primitives/diff.js";
 import { ghPrView } from "./stages/pr-view.js";
 
-/**
- * Create a PR monitor workflow
- *
- * @param {Object} options
- * @param {string} options.repo - Repository in owner/repo format
- * @param {number} options.pr - PR number
- * @param {string} [options.key] - State key override
- * @param {boolean} [options.changesOnly=false] - Only output when changed
- * @param {boolean} [options.summaryOnly=false] - Return compact summary
- * @param {AbortSignal} [options.signal] - Cancel the running GitHub command
- * @returns {Lobster}
- */
 export function prMonitor(options) {
 	const { repo, pr, changesOnly = false, summaryOnly = false } = options;
 	const key = options.key ?? `github.pr:${repo}#${pr}`;
@@ -35,7 +10,7 @@ export function prMonitor(options) {
 	if (!repo) throw new Error("prMonitor requires repo");
 	if (!pr) throw new Error("prMonitor requires pr");
 
-	const workflow = new Lobster({ signal: options.signal })
+	return new Lobster({ signal: options.signal })
 		.pipe(ghPrView({ repo, pr }))
 		.pipe(diffLast(key))
 		.pipe((results) => {
@@ -44,7 +19,6 @@ export function prMonitor(options) {
 			const before = diffResult.before;
 			const changed = diffResult.changed;
 
-			// If changesOnly and no change, suppress output
 			if (changesOnly && !changed) {
 				return [
 					{
@@ -104,11 +78,8 @@ export function prMonitor(options) {
 				summaryOnly: { type: "boolean", default: false, description: "Return compact summary" },
 			},
 		});
-
-	return workflow;
 }
 
-// Attach metadata
 prMonitor.meta = {
 	name: "github.pr.monitor",
 	description: "Monitor PR state and detect changes",
@@ -122,17 +93,6 @@ prMonitor.meta = {
 	},
 };
 
-/**
- * Create a PR monitor notify workflow
- * Returns a compact message only when PR changes
- *
- * @param {Object} options
- * @param {string} options.repo - Repository in owner/repo format
- * @param {number} options.pr - PR number
- * @param {string} [options.key] - State key override
- * @param {AbortSignal} [options.signal] - Cancel the running GitHub command
- * @returns {Lobster}
- */
 export function prMonitorNotify(options) {
 	const { repo, pr } = options;
 	const key = options.key ?? `github.pr:${repo}#${pr}`;
@@ -140,7 +100,7 @@ export function prMonitorNotify(options) {
 	if (!repo) throw new Error("prMonitorNotify requires repo");
 	if (!pr) throw new Error("prMonitorNotify requires pr");
 
-	const workflow = new Lobster({ signal: options.signal })
+	return new Lobster({ signal: options.signal })
 		.pipe(ghPrView({ repo, pr }))
 		.pipe(diffLast(key, { changesOnly: true }))
 		.pipe((results) => {
@@ -188,11 +148,8 @@ export function prMonitorNotify(options) {
 				key: { type: "string" },
 			},
 		});
-
-	return workflow;
 }
 
-// Attach metadata
 prMonitorNotify.meta = {
 	name: "github.pr.monitor.notify",
 	description: "Emit a notification message when PR changes",

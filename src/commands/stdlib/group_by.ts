@@ -35,10 +35,9 @@ export const groupByCommand = {
 		for await (const item of input) {
 			const keyVal = getByPath(item, keyPath);
 			const k = JSON.stringify(keyVal);
-			if (!groups.has(k)) {
-				groups.set(k, { key: keyVal, items: [] });
-			}
-			groups.get(k)!.items.push(item);
+			const group = groups.get(k);
+			if (group) group.items.push(item);
+			else groups.set(k, { key: keyVal, items: [item] });
 		}
 
 		return {

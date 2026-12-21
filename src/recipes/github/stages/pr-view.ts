@@ -1,26 +1,6 @@
-/**
- * GitHub PR View Stage - Fetch PR details via gh CLI
- *
- * @example
- * import { Lobster } from '@clawdbot/lobster';
- * import { ghPrView } from '@clawdbot/lobster/recipes/github';
- *
- * new Lobster()
- *   .pipe(ghPrView({ repo: 'owner/repo', pr: 123 }))
- *   .pipe(pr => console.log(pr.state));
- */
-
+import { drain, streamOf } from "../../../streams.js";
 import { runGithubPr, parseGithubPr } from "../read_pr.js";
 
-/**
- * Create a GitHub PR view stage
- *
- * @param {Object} options
- * @param {string} options.repo - Repository in owner/repo format
- * @param {number} options.pr - PR number
- * @param {string[]} [options.fields] - Fields to fetch
- * @returns {Object} Stage object with run method
- */
 export function ghPrView(options) {
 	const { repo, pr } = options;
 
@@ -33,11 +13,7 @@ export function ghPrView(options) {
 		pr,
 
 		async run({ input, ctx }) {
-			// Drain input
-			for await (const _item of input) {
-				// no-op
-			}
-
+			await drain(input);
 			const stdout = await runGithubPr({
 				repo,
 				pr,
@@ -48,13 +24,7 @@ export function ghPrView(options) {
 				forceTerminationSignal: ctx.forceTerminationSignal,
 			});
 
-			const parsed = parseGithubPr(stdout);
-
-			return {
-				output: (async function* () {
-					yield parsed;
-				})(),
-			};
+			return { output: streamOf([parseGithubPr(stdout)]) };
 		},
 	};
 }

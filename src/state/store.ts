@@ -9,7 +9,6 @@ import type { AtomicWriteOptions, AtomicExclusiveWriteOptions } from "./atomic_f
 export {
 	atomicWriteWasPublished,
 	ensureDirectory,
-	isAtomicExclusiveUnsupportedError,
 	writeFileAtomic,
 	writeFileAtomicExclusive,
 	stripExtendedLengthPrefix,
@@ -361,7 +360,7 @@ function isOptionalApprovalIndexPersistenceError(err: any): boolean {
 	);
 }
 
-export async function readStateJson({
+async function readStateJson({
 	env,
 	key,
 	signal = undefined,
@@ -740,15 +739,6 @@ function sanitizeApprovalId(approvalId: string): string {
 }
 
 /**
- * Generate a short, human-friendly approval ID (8 hex chars).
- * These are easy to copy/paste in chat interfaces where full
- * base64url resume tokens are unwieldy.
- */
-export function generateApprovalId(): string {
-	return randomBytes(4).toString("hex");
-}
-
-/**
  * Write a reverse-index file that maps approvalId → stateKey.
  * Call this after writeStateJson to enable short-ID resume.
  */
@@ -788,7 +778,7 @@ export async function createApprovalIndex({
 	options?: AtomicExclusiveWriteOptions;
 }): Promise<string | null> {
 	for (let attempt = 0; attempt < 16; attempt++) {
-		const approvalId = generateApprovalId();
+		const approvalId = randomBytes(4).toString("hex");
 		try {
 			await writeApprovalIndex({ env, stateKey, approvalId, options });
 			return approvalId;

@@ -1,3 +1,4 @@
+import { drain, streamOf } from "../../streams.js";
 import { runAbortableProcess } from "../../abortable_process.js";
 
 export const execCommand = {
@@ -54,34 +55,37 @@ export const execCommand = {
 			for await (const item of input) items.push(item);
 			stdinPayload = encodeStdin(items, stdinMode);
 		} else {
-			// Drain input to avoid dangling streams.
-			for await (const _item of input) {
-				// no-op
-			}
+			await drain(input);
 		}
 
-		const result = useShell
-			? await runShellLine(shellLine ?? cmd[0] ?? "", {
-					env: ctx.env,
-					cwd,
-					stdin: stdinPayload,
-					signal: ctx.signal,
-					assertInvocationCurrent: ctx.assertInvocationCurrent,
-					forceTerminationSignal: ctx.forceTerminationSignal,
+		const options = {
+			env: ctx.env,
+			cwd,
+			stdin: stdinPayload,
+			signal: ctx.signal,
+			assertInvocationCurrent: ctx.assertInvocationCurrent,
+			forceTerminationSignal: ctx.forceTerminationSignal,
+		};
+		const command = useShell ? (shellLine ?? cmd[0] ?? "") : cmd[0];
+		const { stdout, stderr, code } = useShell
+			? await runAbortableProcess({
+					...options,
+					shellCommand: command,
+					notFoundMessage: "exec shell not found; check LOBSTER_SHELL or ComSpec",
 				})
-			: await runProcess(cmd[0], cmd.slice(1), {
-					env: ctx.env,
-					cwd,
-					stdin: stdinPayload,
-					signal: ctx.signal,
-					assertInvocationCurrent: ctx.assertInvocationCurrent,
-					forceTerminationSignal: ctx.forceTerminationSignal,
+			: await runAbortableProcess({
+					...options,
+					command: cmd[0],
+					argv: cmd.slice(1),
+					notFoundMessage: `exec command not found: ${cmd[0]}`,
 				});
+		if (code !== 0)
+			throw new Error(`exec failed (${code}): ${stderr.trim() || stdout.trim() || command}`);
 
 		if (args.json) {
 			let parsed;
 			try {
-				parsed = JSON.parse(result.stdout.trim() || "null");
+				parsed = JSON.parse(stdout.trim() || "null");
 			} catch (err) {
 				throw new Error(
 					`exec --json could not parse stdout as JSON: ${err?.message ?? String(err)}`,
@@ -89,53 +93,14 @@ export const execCommand = {
 			}
 
 			return {
-				output: asStream(Array.isArray(parsed) ? parsed : [parsed]),
+				output: streamOf(Array.isArray(parsed) ? parsed : [parsed]),
 			};
 		}
 
-		const lines = result.stdout.split(/\r?\n/).filter(Boolean);
-		return { output: asStream(lines) };
+		const lines = stdout.split(/\r?\n/).filter(Boolean);
+		return { output: streamOf(lines) };
 	},
 };
-
-async function runProcess(
-	command,
-	argv,
-	{ env, cwd, stdin, signal, assertInvocationCurrent, forceTerminationSignal },
-) {
-	const { stdout, stderr, code } = await runAbortableProcess({
-		command,
-		argv,
-		env,
-		cwd,
-		stdin,
-		signal,
-		assertInvocationCurrent,
-		forceTerminationSignal,
-		notFoundMessage: `exec command not found: ${command}`,
-	});
-	if (code === 0) return { stdout, stderr };
-	throw new Error(`exec failed (${code}): ${stderr.trim() || stdout.trim() || command}`);
-}
-
-function runShellLine(
-	commandLine,
-	{ env, cwd, stdin, signal, assertInvocationCurrent, forceTerminationSignal },
-) {
-	return runAbortableProcess({
-		shellCommand: commandLine,
-		env,
-		cwd,
-		stdin,
-		signal,
-		assertInvocationCurrent,
-		forceTerminationSignal,
-		notFoundMessage: "exec shell not found; check LOBSTER_SHELL or ComSpec",
-	}).then(({ stdout, stderr, code }) => {
-		if (code === 0) return { stdout, stderr };
-		throw new Error(`exec failed (${code}): ${stderr.trim() || stdout.trim() || commandLine}`);
-	});
-}
 
 function encodeStdin(items, mode) {
 	if (mode === "json") return JSON.stringify(items);
@@ -146,8 +111,4 @@ function encodeStdin(items, mode) {
 		return items.map((item) => (typeof item === "string" ? item : JSON.stringify(item))).join("\n");
 	}
 	throw new Error(`exec --stdin must be raw, json, or jsonl (got ${mode})`);
-}
-
-async function* asStream(items) {
-	for (const item of items) yield item;
 }

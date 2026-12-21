@@ -1,4 +1,5 @@
-import { runAbortableProcess } from "../../abortable_process.js";
+import { streamOf } from "../../streams.js";
+import { runGog } from "./gog.js";
 
 type Draft = {
 	to: string;
@@ -6,13 +7,13 @@ type Draft = {
 	body: string;
 };
 
-function parseDraft(item: any): Draft {
+function parseDraft(item: Partial<Draft>): Draft {
 	if (!item || typeof item !== "object") {
 		throw new Error("gog.gmail.send expects draft objects");
 	}
-	const to = String((item as any).to ?? "").trim();
-	const subject = String((item as any).subject ?? "").trim();
-	const body = String((item as any).body ?? "").trim();
+	const to = String(item.to ?? "").trim();
+	const subject = String(item.subject ?? "").trim();
+	const body = String(item.body ?? "").trim();
 	if (!to) throw new Error("gog.gmail.send draft missing to");
 	return { to, subject, body };
 }
@@ -48,10 +49,7 @@ export const gogGmailSendCommand = {
 		ctx.signal?.throwIfAborted();
 		const dryRun = Boolean(args.dryRun ?? args["dry-run"] ?? false);
 		const gogBinRaw = String(ctx.env.GOG_BIN ?? "gog");
-		const isScript = /\.(mjs|cjs|js|ts)$/i.test(gogBinRaw);
-		const gogBin = isScript ? process.execPath : gogBinRaw;
-
-		const results: any[] = [];
+		const results: unknown[] = [];
 
 		for await (const item of input) {
 			if (ctx.signal?.aborted) {
@@ -75,19 +73,9 @@ export const gogGmailSendCommand = {
 				"--json",
 			];
 
-			const argv = isScript ? [gogBinRaw, ...argvBase] : argvBase;
 			ctx.assertInvocationCurrent?.();
 			ctx.onNonRetryableSideEffect?.();
-			const res = await runAbortableProcess({
-				command: gogBin,
-				argv,
-				env: { ...process.env, ...ctx.env },
-				cwd: process.cwd(),
-				signal: ctx.signal,
-				assertInvocationCurrent: ctx.assertInvocationCurrent,
-				forceTerminationSignal: ctx.forceTerminationSignal,
-				notFoundMessage: "gog not found on PATH (install: https://github.com/steipete/gogcli)",
-			});
+			const res = await runGog(ctx, gogBinRaw, argvBase);
 			if (res.code !== 0) {
 				throw new Error(`gog.gmail.send failed (${res.code ?? "?"}): ${res.stderr.slice(0, 400)}`);
 			}
@@ -103,10 +91,6 @@ export const gogGmailSendCommand = {
 			if (ctx.signal?.aborted) break;
 		}
 
-		return {
-			output: (async function* () {
-				for (const r of results) yield r;
-			})(),
-		};
+		return { output: streamOf(results) };
 	},
 };

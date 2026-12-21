@@ -96,6 +96,20 @@ test("cli: workflows.run rejects a non-object --args-json", () => {
 	);
 });
 
+test("run and graph accept inline file and JSON options with spaces", async (t) => {
+	const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "lobster-shared-options-"));
+	t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+	const file = path.join(dir, "two words.lobster");
+	await fsp.writeFile(file, "steps:\n  - id: read\n    run: echo ${city}\n");
+	const args = [`--file=${file}`, '--args-json={"city":"New York"}'];
+	const graph = runLobster(["graph", "--format=ascii", ...args]);
+	assert.equal(graph.status, 0, graph.stderr);
+	assert.match(graph.stdout, /run: echo New York/);
+	const run = runLobster(["run", "--mode=tool", ...args]);
+	assert.equal(run.status, 0, run.stderr);
+	assert.equal(JSON.parse(run.stdout).output[0].trimEnd(), "New York");
+});
+
 test("cli: graph rejects invalid, empty and non-object --args-json", async () => {
 	const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), "lobster-cli-"));
 	const filePath = path.join(tmpDir, "workflow.lobster");

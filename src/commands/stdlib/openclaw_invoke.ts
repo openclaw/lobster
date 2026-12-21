@@ -1,3 +1,4 @@
+import { drain, streamOf } from "../../streams.js";
 import { httpResponseLimitFromEnv, readResponseTextCapped } from "../../read_response_text.js";
 
 function createInvokeCommand(commandName: string) {
@@ -137,28 +138,20 @@ function createInvokeCommand(commandName: string) {
 			};
 
 			if (!each) {
-				// Drain input: for now we don't stream input into clawd calls.
-				for await (const _item of input) {
-					// no-op
-				}
-				const items = await invokeOnce(toolArgs);
-				return { output: asStream(items) };
+				await drain(input);
+				return { output: streamOf(await invokeOnce(toolArgs)) };
 			}
 
-			const out: any[] = [];
+			const out: unknown[] = [];
 			for await (const item of input) {
-				const argsValue = { ...(toolArgs as any), [itemKey]: item };
+				const argsValue = { ...toolArgs, [itemKey]: item };
 				const items = await invokeOnce(argsValue);
 				out.push(...items);
 			}
 
-			return { output: asStream(out) };
+			return { output: streamOf(out) };
 		},
 	};
-}
-
-async function* asStream(items: any[]) {
-	for (const item of items) yield item;
 }
 
 function isLocalOpenClawOrigin(url: URL): boolean {

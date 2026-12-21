@@ -1,4 +1,4 @@
-export type FilterFn = (value: unknown, ...args: string[]) => unknown;
+type FilterFn = (value: unknown, ...args: string[]) => unknown;
 
 const FILTERS = new Map<string, FilterFn>();
 

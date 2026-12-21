@@ -1,3 +1,4 @@
+import { streamOf } from "../../streams.js";
 import { compileCached } from "../../validation.js";
 
 function isInteractive(stdin) {
@@ -137,7 +138,7 @@ export const askCommand = {
 					suspendedState: { type: "ask", ...(subject ? { subject } : null) },
 				});
 				return {
-					output: asStream([response]),
+					output: streamOf([response]),
 				};
 			}
 			return {
@@ -175,7 +176,3 @@ export const askCommand = {
 		throw lastError ?? new Error("ask response failed schema validation");
 	},
 };
-
-async function* asStream(items) {
-	for (const item of items) yield item;
-}

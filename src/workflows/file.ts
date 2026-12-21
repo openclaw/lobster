@@ -1500,6 +1500,18 @@ type DeferredCharge = {
 	usage: Record<string, unknown>;
 };
 
+// Keep calls bound to the original ledger. Only recording is scoped to a branch or step.
+function ledgerOperations(ledger: LlmSpendLedger) {
+	return {
+		claim: (cacheKey, cost) => ledger.claim(cacheKey, cost),
+		billCopy: (cacheKey, model, usage) => ledger.billCopy(cacheKey, model, usage),
+		outstanding: () => ledger.outstanding(),
+		restore: (charges) => ledger.restore(charges),
+		settled: () => ledger.settled(),
+		restoreSettled: (charges) => ledger.restoreSettled(charges),
+	} satisfies Omit<LlmSpendLedger, "record">;
+}
+
 type BranchSpendBuffer = LlmSpendLedger & { release: () => void };
 
 // In a wait-any race, only the winner releases charges into the run ledger.
@@ -1511,12 +1523,7 @@ function branchSpendBuffer(ledger: LlmSpendLedger): BranchSpendBuffer {
 			if (released) ledger.record(cacheKey, charge);
 			else held.push({ cacheKey, charge });
 		},
-		claim: (cacheKey, cost) => ledger.claim(cacheKey, cost),
-		billCopy: (cacheKey, model, usage) => ledger.billCopy(cacheKey, model, usage),
-		outstanding: () => ledger.outstanding(),
-		restore: (charges) => ledger.restore(charges),
-		settled: () => ledger.settled(),
-		restoreSettled: (charges) => ledger.restoreSettled(charges),
+		...ledgerOperations(ledger),
 		release: () => {
 			if (released) return;
 			released = true;
@@ -1530,12 +1537,7 @@ function branchSpendBuffer(ledger: LlmSpendLedger): BranchSpendBuffer {
 function stepScopedLedger(ledger: LlmSpendLedger, stepId: string): LlmSpendLedger {
 	return {
 		record: (cacheKey, charge) => ledger.record(cacheKey, { ...charge, stepId }),
-		claim: (cacheKey, cost) => ledger.claim(cacheKey, cost),
-		billCopy: (cacheKey, model, usage) => ledger.billCopy(cacheKey, model, usage),
-		outstanding: () => ledger.outstanding(),
-		restore: (charges) => ledger.restore(charges),
-		settled: () => ledger.settled(),
-		restoreSettled: (charges) => ledger.restoreSettled(charges),
+		...ledgerOperations(ledger),
 	};
 }
 

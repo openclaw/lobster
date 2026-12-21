@@ -1,3 +1,4 @@
+import { drain, streamOf } from "../../streams.js";
 import { listWorkflows } from "../../workflows/registry.js";
 
 export const workflowsListCommand = {
@@ -11,15 +12,7 @@ export const workflowsListCommand = {
 		return `workflows.list — list available Lobster workflows\n\nUsage:\n  workflows.list\n\nNotes:\n  - Intended for OpenClaw to discover workflows dynamically.\n`;
 	},
 	async run({ input }) {
-		// Drain input.
-		for await (const _item of input) {
-			// no-op
-		}
-
-		return { output: asStream(listWorkflows()) };
+		await drain(input);
+		return { output: streamOf(listWorkflows()) };
 	},
 };
-
-async function* asStream(items) {
-	for (const item of items) yield item;
-}

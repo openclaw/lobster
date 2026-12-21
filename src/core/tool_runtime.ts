@@ -1,5 +1,5 @@
 import { Writable } from "node:stream";
-import path from "node:path";
+import { resolveWorkflowFile } from "../workflows/path.js";
 
 import { createDefaultRegistry } from "../commands/registry.js";
 import { parsePipeline } from "../parser.js";
@@ -127,21 +127,11 @@ export async function runToolRequest({
 
 	try {
 		const output = await runPipeline({
+			...runtime,
 			pipeline: parsed,
-			registry: runtime.registry,
 			input: [],
-			stdin: runtime.stdin,
-			stdout: runtime.stdout,
-			stderr: runtime.stderr,
-			env: runtime.env,
-			mode: "tool",
 			renderOutput: false,
-			cwd: runtime.cwd,
-			llmAdapters: runtime.llmAdapters,
-			signal: runtime.signal,
-			forceTerminationSignal: runtime.forceTerminationSignal,
 			haltAfterStageOnAbort: true,
-			assertInvocationCurrent: runtime.assertInvocationCurrent,
 		});
 
 		const finalized = await finalizePipelineToolRun({
@@ -178,11 +168,9 @@ export async function resumeToolRequest({
 	ctx?: ToolRunContext;
 }): Promise<ToolEnvelope> {
 	const runtime = createToolContext(ctx);
-	let payload: any;
-	let resolvedApprovalId = approvalId ?? null;
+	let payload: ReturnType<typeof decodeResumeToken>;
 
 	try {
-		// Resolve short approval ID to token if provided
 		let resolvedToken: string;
 		if (approvalId) {
 			resolvedToken = await resolveApprovalId(approvalId, runtime.env);
@@ -196,10 +184,9 @@ export async function resumeToolRequest({
 		return errorEnvelope("parse_error", err?.message ?? String(err));
 	}
 
-	// Helper: clean up approval ID index after successful use
 	const cleanupIndex = async (stateKey = payload?.stateKey) => {
-		if (resolvedApprovalId) {
-			await deleteApprovalId({ env: runtime.env, approvalId: resolvedApprovalId });
+		if (approvalId) {
+			await deleteApprovalId({ env: runtime.env, approvalId });
 		} else if (stateKey) {
 			await cleanupApprovalIndexByStateKey({ env: runtime.env, stateKey });
 		}
@@ -243,7 +230,7 @@ export async function resumeToolRequest({
 		) {
 			return errorEnvelope("runtime_error", "Resume state not found");
 		}
-		if (resolvedApprovalId) {
+		if (approvalId) {
 			await cleanupIndex();
 		} else {
 			for (const stateKey of stateKeys) await cleanupIndex(stateKey);
@@ -311,10 +298,7 @@ export async function resumeToolRequest({
 	}
 
 	if (resumeState.haltType === "input_request") {
-		if (approved !== undefined) {
-			return errorEnvelope("parse_error", "pipeline input resumes require response");
-		}
-		if (response === undefined) {
+		if (approved !== undefined || response === undefined) {
 			return errorEnvelope("parse_error", "pipeline input resumes require response");
 		}
 		try {
@@ -367,20 +351,10 @@ export async function resumeToolRequest({
 
 	try {
 		const output = await runPipeline({
+			...runtime,
 			pipeline: remaining,
-			registry: runtime.registry,
-			stdin: runtime.stdin,
-			stdout: runtime.stdout,
-			stderr: runtime.stderr,
-			env: runtime.env,
-			mode: "tool",
 			renderOutput: false,
-			cwd: runtime.cwd,
-			llmAdapters: runtime.llmAdapters,
-			signal: runtime.signal,
-			forceTerminationSignal: runtime.forceTerminationSignal,
 			haltAfterStageOnAbort: true,
-			assertInvocationCurrent: runtime.assertInvocationCurrent,
 			input,
 			requestInputResume,
 			onExecutionStart: async () => {
@@ -481,7 +455,7 @@ export function createToolContext(ctx: ToolRunContext = {}) {
 	};
 }
 
-export function createCaptureStream() {
+function createCaptureStream() {
 	return new Writable({
 		write(_chunk, _encoding, callback) {
 			callback();
@@ -511,16 +485,4 @@ function errorEnvelope(type: string, message: string): ToolEnvelope {
 		ok: false,
 		error: { type, message },
 	};
-}
-
-async function resolveWorkflowFile(candidate: string, cwd: string) {
-	const { stat } = await import("node:fs/promises");
-	const resolved = path.isAbsolute(candidate) ? candidate : path.resolve(cwd, candidate);
-	const fileStat = await stat(resolved);
-	if (!fileStat.isFile()) throw new Error("Workflow path is not a file");
-	const ext = path.extname(resolved).toLowerCase();
-	if (![".lobster", ".yaml", ".yml", ".json"].includes(ext)) {
-		throw new Error("Workflow file must end in .lobster, .yaml, .yml, or .json");
-	}
-	return resolved;
 }

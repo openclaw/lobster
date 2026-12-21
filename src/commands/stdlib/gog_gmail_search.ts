@@ -1,4 +1,5 @@
-import { runAbortableProcess } from "../../abortable_process.js";
+import { drain, streamOf } from "../../streams.js";
+import { runGog } from "./gog.js";
 
 export const gogGmailSearchCommand = {
 	name: "gog.gmail.search",
@@ -29,10 +30,7 @@ export const gogGmailSearchCommand = {
 	},
 	async run({ input, args, ctx }) {
 		ctx.signal?.throwIfAborted();
-		// Drain input
-		for await (const _item of input) {
-			// no-op
-		}
+		await drain(input);
 		ctx.signal?.throwIfAborted();
 
 		const query = String(args.query ?? "newer_than:1d");
@@ -40,26 +38,14 @@ export const gogGmailSearchCommand = {
 
 		const gogBinRaw = String(ctx.env.GOG_BIN ?? "gog");
 
-		// gog CLI (v0.9.x) expects the query as a positional argument:
-		//   gog gmail search <query> ... --json
-		// Earlier draft versions used --query; keep Lobster's --query flag but translate it.
-		const argvBase = ["gmail", "search", query, "--json", "--max", String(max)];
-
-		// Test-friendly: allow pointing GOG_BIN at a node script.
-		const isScript = /\.(mjs|cjs|js|ts)$/i.test(gogBinRaw);
-		const gogBin = isScript ? process.execPath : gogBinRaw;
-		const argv = isScript ? [gogBinRaw, ...argvBase] : argvBase;
-
-		const res = await runAbortableProcess({
-			command: gogBin,
-			argv,
-			env: { ...process.env, ...ctx.env },
-			cwd: process.cwd(),
-			signal: ctx.signal,
-			assertInvocationCurrent: ctx.assertInvocationCurrent,
-			forceTerminationSignal: ctx.forceTerminationSignal,
-			notFoundMessage: "gog not found on PATH (install: https://github.com/steipete/gogcli)",
-		});
+		const res = await runGog(ctx, gogBinRaw, [
+			"gmail",
+			"search",
+			query,
+			"--json",
+			"--max",
+			String(max),
+		]);
 		if (res.code !== 0) {
 			throw new Error(`gog.gmail.search failed (${res.code ?? "?"}): ${res.stderr.slice(0, 400)}`);
 		}
@@ -71,20 +57,9 @@ export const gogGmailSearchCommand = {
 			throw new Error("gog.gmail.search expected JSON output");
 		}
 
-		// gog gmail search --json returns either:
-		// - an array of message/thread objects (older versions / some commands), or
-		// - an object like { nextPageToken, threads: [...] } (gog v0.9.x).
-		const items = Array.isArray(parsed)
-			? // Some gog versions return: [ { nextPageToken, threads: [...] } ]
-				(parsed as any[]).flatMap((x) => (Array.isArray(x?.threads) ? x.threads : [x]))
-			: Array.isArray((parsed as any)?.threads)
-				? (parsed as any).threads
-				: [parsed];
-
-		return {
-			output: (async function* () {
-				for (const item of items) yield item;
-			})(),
-		};
+		// gog can return a page, an array of pages or a flat list of threads.
+		const pages = Array.isArray(parsed) ? parsed : [parsed];
+		const items = pages.flatMap((page) => (Array.isArray(page?.threads) ? page.threads : [page]));
+		return { output: streamOf(items) };
 	},
 };

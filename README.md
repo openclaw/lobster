@@ -1,44 +1,24 @@
-# 🦞 Lobster
+# Lobster
 
 ![Lobster banner](docs/assets/readme-banner.jpg)
 
-An OpenClaw-native workflow shell: typed (JSON-first) pipelines and approval gates.
-
-## Example
-
-A named workflow fetches a pull request with `gh`, compares it with the saved snapshot, and returns a notification only when it changes:
-
-```bash
-node bin/lobster.js run --mode tool "workflows.run --name github.pr.monitor.notify --args-json '{\"repo\":\"openclaw/lobster\",\"pr\":167}'"
-```
-
-For repeatable automation, put shell commands, native pipeline steps, and explicit approval/input gates in a workflow file. OpenClaw presents the gate to the user and resumes with their decision.
-
-## Goals
-
-- Typed pipelines (objects/arrays), not text pipes.
-- Local-first execution.
-- No new auth surface: Lobster must not own OAuth/tokens.
-- Composable macros that OpenClaw (or any agent) can invoke in one step to save tokens.
+Lobster runs JSON pipelines and workflow files locally. A workflow can pause for approval or structured input, then resume with the host's response. OpenClaw handles authentication and user interaction.
 
 ## Quick start
 
-Requires Node.js 22 or newer and the pnpm version pinned in `package.json`. From this folder:
+Use Node.js 22 or newer and the pnpm version pinned in `package.json`. From a checkout, build the CLI and try a pipeline that keeps the numbers 2 and 3.
 
-- `pnpm install --frozen-lockfile`
-- `pnpm build`
-- `pnpm test`
-- `pnpm lint`
-- `node ./bin/lobster.js --help`
-- `node ./bin/lobster.js doctor`
-- `node ./bin/lobster.js "exec --json --shell 'echo [1,2,3]' | where '0>=0' | json"`
+```bash
+pnpm install --frozen-lockfile
+pnpm build
+node bin/lobster.js --help
+node bin/lobster.js doctor
+node bin/lobster.js "exec --json --shell 'echo [1,2,3]' | map --wrap n | where 'n>=2' | json"
+```
 
-### Notes
+The CLI uses compiled files in `dist/`. Rebuild after changing source files. The examples below use `lobster` for an installed CLI. In a checkout, use `node bin/lobster.js` instead.
 
-- `pnpm test` runs `tsc` and then executes tests against `dist/`.
-- `bin/lobster.js` runs the compiled entrypoint in `dist/`; build after changing source files.
-Invalid workflow file paths are reported as input errors (exit code 2), whether passed with `--file` or as a single positional path (no whitespace; contains a path separator or ends in `.lobster`, `.yaml`, `.yml`, or `.json`). In `--mode tool`, these failures use the same JSON error envelope as other parsing errors.
-`lobster run --mode` accepts `human` (the default) or `tool`; any other value, including an empty one, is rejected as an input error (exit code 2) instead of running with human output.
+Use `lobster run --mode tool` for a single JSON response. The default mode is `human`. Invalid modes and invalid workflow paths exit with code 2. Pass paths with spaces via `--file`. Lobster treats a single positional argument without whitespace as a workflow path if it contains a path separator or ends in `.lobster`, `.yaml`, `.yml` or `.json`.
 
 ## Process output limits
 
@@ -46,7 +26,7 @@ Captured process stdout and stderr remain unlimited by default. Set
 `LOBSTER_MAX_OUTPUT_BYTES` to a positive integer to opt into a byte limit **per
 stream, per process**. Unset or empty means unlimited; zero, negative, fractional,
 and non-numeric values are rejected before a process starts. This applies to
-CLI `exec`, workflow shell steps, SDK `exec`/shell calls, GitHub recipes, and Gog
+CLI `exec`, workflow shell steps, SDK `exec` (including shell mode), GitHub recipes, and Gog
 commands. The existing `openclaw.agent` 10 MiB limit remains in place; an opted-in
 limit can lower it.
 
@@ -127,7 +107,13 @@ and injected adapters must check the callback themselves after awaited preparati
 and before their own effects. The SDK does not expose this host-authority contract;
 CLI behavior is unchanged when no callback is supplied.
 
-## GitHub recipe cancellation
+## Monitor a GitHub pull request
+
+The built-in monitor calls `gh`, saves the PR snapshot and returns a notification when it changes. An unchanged snapshot returns a suppression marker.
+
+```bash
+lobster run --mode tool "workflows.run --name github.pr.monitor.notify --args-json '{\"repo\":\"openclaw/lobster\",\"pr\":167}'"
+```
 
 The SDK GitHub recipes accept an `AbortSignal` in both
 `prMonitor({ repo, pr, signal })` and `prMonitorNotify({ repo, pr, signal })`.
@@ -136,8 +122,7 @@ result containing the abort reason. A cancelled fetch does not update the saved
 PR snapshot or emit a notification.
 
 For a manually composed pipeline, pass the signal to
-`new Lobster({ signal }).pipe(ghPrView({ repo, pr }))`. Custom stages receive
-`ctx.signal` and must cooperate with it to cancel their own work.
+`new Lobster({ signal }).pipe(ghPrView({ repo, pr }))`.
 
 ## Workflow files
 
@@ -166,7 +151,7 @@ args:
     default: Phoenix
 steps:
   - id: fetch
-    run: weather --json ${location}
+    run: weather --json "$LOBSTER_ARG_LOCATION"
 
   - id: confirm
     approval: Want jacket advice from the LLM?
@@ -215,7 +200,7 @@ Commands are re-run on resume, so they must be idempotent until `requestInput` r
 
 ## Visualizing workflows
 
-Use `lobster graph` to inspect workflow structure before execution. Omit `--format` for Mermaid. If you supply the flag, it requires `mermaid`, `dot`, or `ascii`. An empty or missing value exits with code 2 and prints no graph.
+Use `lobster graph` to inspect the top-level steps and their dependencies before execution. Omit `--format` for Mermaid. If you supply the flag, it requires `mermaid`, `dot`, or `ascii`. An empty or missing value exits with code 2 and prints no graph.
 
 ```bash
 lobster graph --help
@@ -272,7 +257,7 @@ A host embedding Lobster can supply its own adapters through `ctx.llmAdapters`. 
 
 Workflow `_meta.cost` and `cost_limit` use a static pricing table plus optional overrides from `LOBSTER_LLM_PRICING_JSON`, for example `{"my-model":{"input":1.0,"output":2.0}}` in USD per million tokens. Unknown or missing model IDs still record token counts with zero estimated cost, but Lobster warns on stderr so stale or missing pricing does not fail silently.
 
-A cached or replayed answer is not billed again: a model call is counted once, in the run that made it, however many later steps re-emit its answer. This holds while the answer stays inside Lobster: through pipelines, renderers, projections, run state, `workflow:` steps and a resume. It does not survive a stage that hands the items to an external process and reads them back — `exec --stdin json --json ...` — because what comes back is whatever that process printed, and Lobster cannot tell a faithful copy of a replay from a fresh claim to have made the call. Such a step is billed as a call, which is what earlier versions did everywhere. A `workflow:` step counts what its sub-workflow spent, and a replay the sub-workflow returned is not billed a second time by the run that composed it. Spend also survives a pause — a workflow that stops at an approval or `input` gate keeps what it has recorded, so `_meta.cost` covers the whole run after a resume and `cost_limit` applies to the whole run rather than to the steps after the last gate.
+Lobster counts a model call once, even when later steps replay the answer through a renderer, projection, run state, nested workflow or resume. A pause preserves recorded spend, so `_meta.cost` and `cost_limit` cover the whole run. External processes lose that history. For example, `exec --stdin json --json ...` can return a new usage record or a copy of one. Lobster counts either as a call.
 
 `llm_task.invoke` remains available as a backward-compatible alias for the OpenClaw provider.
 
@@ -323,12 +308,7 @@ steps:
 
 Shell `run:` steps execute in your system shell, so OpenClaw tool calls there must be real executables.
 
-If you install Lobster via npm/pnpm, it installs a small shim executable named:
-
-- `openclaw.invoke` (preferred)
-- `clawd.invoke` (alias)
-
-These shims forward to the Lobster pipeline command of the same name.
+Installing Lobster also installs `openclaw.invoke` and its alias `clawd.invoke`. Both forward arguments to the corresponding pipeline command.
 
 ### Example: invoke llm-task
 
@@ -349,7 +329,7 @@ name: hello-world
 steps:
   - id: greeting
     run: >
-      openclaw.invoke --tool llm-task --action json --args-json '{"prompt":"Hello"}'
+      openclaw.invoke --tool llm-task --action invoke --args-json '{"prompt":"Hello"}'
 ```
 
 ### Passing data between steps (no temp files)

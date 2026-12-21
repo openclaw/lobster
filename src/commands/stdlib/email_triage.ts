@@ -1,16 +1,11 @@
-type EmailLike = {
-	id?: string;
-	threadId?: string;
-	from?: string;
-	subject?: string;
-	date?: string;
-	snippet?: string;
-	labels?: string[];
-};
-
-type NormalizedEmail = Required<
-	Pick<EmailLike, "id" | "threadId" | "from" | "subject" | "date" | "snippet">
-> & {
+import { streamOf } from "../../streams.js";
+type NormalizedEmail = {
+	id: string;
+	threadId: string;
+	from: string;
+	subject: string;
+	date: string;
+	snippet: string;
 	labels: string[];
 };
 
@@ -346,7 +341,3 @@ export const emailTriageCommand = {
 		return { output: streamOf([report]) };
 	},
 };
-
-async function* streamOf(items: any[]) {
-	for (const item of items) yield item;
-}

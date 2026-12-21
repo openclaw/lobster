@@ -99,7 +99,8 @@ export function resolveShellStdin(
 	results: Record<string, WorkflowStepResult>,
 ) {
 	const value = resolveInputValue(stdin, args, results);
-	return encodeShellInput(value);
+	if (value === null || value === undefined) return null;
+	return typeof value === "string" ? value : JSON.stringify(value);
 }
 
 export function resolveWorkflowStepArgs(
@@ -117,10 +118,4 @@ export function resolveWorkflowStepArgs(
 		}
 	}
 	return resolved;
-}
-
-export function encodeShellInput(value: unknown) {
-	if (value === null || value === undefined) return null;
-	if (typeof value === "string") return value;
-	return JSON.stringify(value);
 }

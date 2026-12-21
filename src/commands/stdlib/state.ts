@@ -1,3 +1,4 @@
+import { streamOf } from "../../streams.js";
 import { promises as fsp } from "node:fs";
 
 import {
@@ -9,11 +10,7 @@ import {
 } from "../../state/store.js";
 import { carryLlmProvenance } from "../../core/llm_accounting.js";
 
-// What this process last wrote to each state file. A value read straight back is the same value
-// rebuilt from its own JSON, and the marks a command attached in-process are not in that JSON:
-// without this, `llm.invoke | state.set k | state.get k` turns a replay that cost nothing into an
-// item indistinguishable from one that was paid for. The remembered text has to match the file
-// byte for byte, so nothing written by anything else can pick up marks it was never given.
+// Preserve private billing marks only for an exact read-back of our own serialized value.
 const lastWritten = new Map<string, { text: string; value: unknown }>();
 const MAX_REMEMBERED_WRITES = 64;
 
@@ -70,7 +67,7 @@ export const stateGetCommand = {
 
 		const value = await readRememberedState({ env: ctx.env, key, signal: ctx.signal });
 
-		return { output: asStream([value]) };
+		return { output: streamOf([value]) };
 	},
 };
 
@@ -110,10 +107,6 @@ export const stateSetCommand = {
 		const filePath = keyToPath(defaultStateDir(ctx.env), key);
 		rememberWrite(filePath, text, value);
 
-		return { output: asStream([value]) };
+		return { output: streamOf([value]) };
 	},
 };
-
-async function* asStream(items) {
-	for (const item of items) yield item;
-}

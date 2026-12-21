@@ -1,3 +1,4 @@
+import { streamOf } from "../../streams.js";
 import { readLineFromStream } from "../../read_line.js";
 
 function isInteractive(stdin) {
@@ -66,7 +67,7 @@ export const approveCommand = {
 			throw new Error("Not approved");
 		}
 
-		return { output: asStream(items) };
+		return { output: streamOf(items) };
 	},
 };
 
@@ -83,8 +84,4 @@ function parseApprovalTimeoutMs(env) {
 	const value = Number(raw);
 	if (!Number.isFinite(value) || value <= 0) return 0;
 	return Math.floor(value);
-}
-
-async function* asStream(items) {
-	for (const item of items) yield item;
 }
