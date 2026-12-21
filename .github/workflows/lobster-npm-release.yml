@@ -40,8 +40,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  NODE_VERSION: "24.22.3"
-  PNPM_VERSION: "12.21.0"
+  NODE_VERSION: "24.24.0"
+  PNPM_VERSION: "12.30.1"
 
 jobs:
   preflight_lobster_npm:
@@ -78,7 +78,7 @@ jobs:
           fetch-depth: 0
 
       - name: Setup Node environment
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           check-latest: false
@@ -280,7 +280,7 @@ jobs:
           fetch-depth: 0
 
       - name: Setup Node environment
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           check-latest: false
@@ -503,7 +503,7 @@ jobs:
           echo "RELEASE_VERSION=${RELEASE_TAG#v}" >> "$GITHUB_ENV"
 
       - name: Setup Node environment
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           check-latest: false

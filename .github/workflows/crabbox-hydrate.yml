@@ -30,7 +30,7 @@ permissions:
   contents: read
 
 env:
-  NODE_VERSION: "24.22.3"
+  NODE_VERSION: "24.24.0"
 
 jobs:
   hydrate:
@@ -50,7 +50,7 @@ jobs:
           fallback="$(jq -r '
             if ((.packageManager // "") | startswith("pnpm@"))
               or (.devEngines.packageManager.name == "pnpm" and .devEngines.packageManager.version != null)
-            then "" else "12.18.0" end
+            then "" else "12.30.1" end
           ' package.json)"
           echo "fallback=$fallback" >> "$GITHUB_OUTPUT"
 
@@ -58,7 +58,7 @@ jobs:
         with:
           version: ${{ steps.pnpm_version.outputs.fallback }}
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: pnpm
