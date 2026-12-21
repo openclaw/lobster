@@ -1,4 +1,5 @@
 import type { CostLimit, CostSummary } from "../core/cost_tracker.js";
+import type { RetryConfig } from "../core/retry.js";
 
 export type WorkflowFile = {
 	name?: string;
@@ -49,16 +50,10 @@ export type WorkflowStep = {
 	steps?: WorkflowStep[];
 	timeout_ms?: number;
 	on_error?: "stop" | "continue" | "skip_rest";
-	retry?: {
-		max?: number;
-		backoff?: "fixed" | "exponential";
-		delay_ms?: number;
-		max_delay_ms?: number;
-		jitter?: boolean;
-	};
+	retry?: RetryConfig;
 };
 
-export type WorkflowApproval =
+type WorkflowApproval =
 	| boolean
 	| "required"
 	| string
@@ -80,7 +75,7 @@ export type WorkflowApprovalIdentity = {
 	requireDifferentApprover?: boolean;
 };
 
-export type WorkflowInputRequest = {
+type WorkflowInputRequest = {
 	prompt: string;
 	responseSchema: unknown;
 	defaults?: unknown;

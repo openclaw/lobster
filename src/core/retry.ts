@@ -41,7 +41,7 @@ function computeDelay(config: Required<RetryConfig>, attempt: number): number {
 	return Math.max(0, Math.round(delay));
 }
 
-function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
+export function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
 	if (!signal) return new Promise((r) => setTimeout(r, ms));
 	return new Promise((resolve, reject) => {
 		if (signal.aborted) {

@@ -141,63 +141,61 @@ export type LlmChargeCost = {
 	usage?: Record<string, unknown>;
 };
 
-// A charge a run has opened and not yet billed. Carried in the run's own resume state so a
-// workflow that pauses mid-pipeline keeps it, and only that workflow can settle it.
+// Older checkpoints may group multiple calls under a single cache key.
 export type LlmOutstandingCharge = { cacheKey: string; count: number } & LlmChargeCost;
 
-// A call nothing ever bills — a step that failed outright — leaves its key behind, so the
-// oldest are dropped to keep a long run's ledger bounded.
-const MAX_UNBILLED_LIVE_INVOCATIONS = 256;
+const MAX_CHARGE_KEYS = 256;
+type Charges = Map<string, LlmChargeCost[]>;
 
-/** Each run settles its own charges once; composed runs also record charges in their parent. */
-export function createLlmSpendLedger(parent?: LlmSpendLedger | null): LlmSpendLedger {
-	// Outstanding charges per cache key, held one entry per call rather than as a count: two
-	// identical calls that race on a cold cache are two provider charges under one key, the
-	// replays that later stand in for them have to be able to settle both, and each carries the
-	// cost of the call that opened it.
-	const unbilled = new Map<string, LlmChargeCost[]>();
-	// Charges this run has already accounted for. A copy of an item that lost its mark can turn
-	// up in any later step, and the only way to tell it from a call nobody has billed yet is to
-	// remember what has been billed. Bounded like the open charges, oldest key first.
-	const billed = new Map<string, LlmChargeCost[]>();
-	function settle(cacheKey: string, charge: LlmChargeCost | undefined) {
-		const seen = billed.get(cacheKey) ?? [];
-		seen.push(charge ?? {});
-		billed.set(cacheKey, seen);
-		for (const oldest of billed.keys()) {
-			if (billed.size <= MAX_UNBILLED_LIVE_INVOCATIONS) break;
-			billed.delete(oldest);
-		}
+function appendCharge(charges: Charges, cacheKey: string, charge: LlmChargeCost) {
+	const calls = charges.get(cacheKey) ?? [];
+	calls.push(charge);
+	charges.set(cacheKey, calls);
+	if (charges.size > MAX_CHARGE_KEYS) charges.delete(charges.keys().next().value);
+}
+
+function snapshotCharges(charges: Charges) {
+	const result: LlmOutstandingCharge[] = [];
+	for (const [cacheKey, calls] of charges) {
+		for (const call of calls) result.push({ cacheKey, count: 1, ...call });
 	}
+	return result;
+}
+
+function restoreCharges(
+	charges: readonly LlmOutstandingCharge[] | undefined,
+	add: (key: string, cost: LlmChargeCost) => void,
+) {
+	if (!Array.isArray(charges)) return;
+	for (const charge of charges) {
+		if (!charge || typeof charge !== "object") continue;
+		if (typeof charge.cacheKey !== "string" || !charge.cacheKey) continue;
+		const count = Math.floor(Number(charge.count ?? 0));
+		if (!Number.isFinite(count) || count < 1) continue;
+		const cost = sanitizeChargeCost(charge);
+		for (let i = 0; i < count; i++) add(charge.cacheKey, cost);
+	}
+}
+
+export function createLlmSpendLedger(parent?: LlmSpendLedger | null): LlmSpendLedger {
+	// Concurrent cache misses share a key but may cost different amounts.
+	const unbilled: Charges = new Map();
+	const billed: Charges = new Map();
+
+	function settle(key: string, charge: LlmChargeCost) {
+		appendCharge(billed, key, charge);
+	}
+
 	return {
 		record(cacheKey: string, charge?: LlmChargeCost) {
 			if (!cacheKey) return;
 			parent?.record(cacheKey, charge);
-			const open = unbilled.get(cacheKey) ?? [];
-			open.push({ ...charge });
-			unbilled.set(cacheKey, open);
-			for (const oldest of unbilled.keys()) {
-				if (unbilled.size <= MAX_UNBILLED_LIVE_INVOCATIONS) break;
-				unbilled.delete(oldest);
-			}
+			appendCharge(unbilled, cacheKey, { ...charge });
 		},
-		/**
-		 * Settles one outstanding charge and hands back what that call cost, or null for the
-		 * caller that must not bill anything. A live item and every replay of it draw on the same
-		 * charges, so a provider call is billed exactly once however many steps re-emit its
-		 * answer — and N calls under one key can be billed N times, never fewer.
-		 *
-		 * The cost comes back because a replay is not a reliable witness of it: identical calls
-		 * that raced on a cold cache each paid their own way, and every replay of them carries
-		 * whichever single answer was stored.
-		 */
 		claim(cacheKey: string, cost?: LlmChargeCost) {
 			const open = unbilled.get(cacheKey);
 			if (!open?.length) return null;
-			// A caller that knows what its own call cost settles that call's charge. A step
-			// retried after an attempt that failed *after* paying has more than one charge under
-			// the key, and they did not cost the same: settling the wrong one leaves the other to
-			// be billed at this call's price instead of its own.
+			// Match the live attempt first. A retry under the same key can cost more.
 			const own = cost
 				? open.findIndex(
 						(charge) =>
@@ -205,10 +203,7 @@ export function createLlmSpendLedger(parent?: LlmSpendLedger | null): LlmSpendLe
 							sameBillableUsage(charge.usage, cost.usage),
 					)
 				: -1;
-			// Otherwise: a charge that records no cost settles nothing anyone can bill, so it
-			// must not be the one handed to a caller with a real call to account for. Charges
-			// restored from resume state written before they carried a cost are the ones this
-			// can be.
+			// Prefer priced calls over older checkpoints that omitted usage.
 			const index =
 				own >= 0
 					? own
@@ -221,19 +216,11 @@ export function createLlmSpendLedger(parent?: LlmSpendLedger | null): LlmSpendLe
 			settle(cacheKey, charge);
 			return charge ?? {};
 		},
-		/**
-		 * Whether an item carrying a call's numbers but not its in-process mark should be billed.
-		 * A matching open charge is settled so the same provider call is not recorded again by
-		 * end-of-step cleanup. Once no charge is open, however, public fields can never suppress
-		 * usage: only the private provenance symbol can prove an item is a replay.
-		 */
+		// Public JSON can settle a matching charge but cannot prove a replay exemption.
 		billCopy(cacheKey: string | null, model: string | null, usage: Record<string, unknown>) {
 			const isSameCall = (charge: LlmChargeCost) =>
 				(charge.model ?? null) === model && sameBillableUsage(charge.usage, usage);
-			// A copy that still names a cache key is read against that key alone: the key is
-			// evidence of which call it came from, and honoring it keeps one call's copy from
-			// settling another call's charge. A transform can emit `{ model, usage }` and drop
-			// the key with the symbols, leaving the cost as the only evidence there is.
+			// Only search across keys when the transformation dropped the key.
 			for (const key of cacheKey === null ? [...unbilled.keys()] : [cacheKey]) {
 				const open = unbilled.get(key);
 				const index = open?.findIndex(isSameCall) ?? -1;
@@ -244,68 +231,14 @@ export function createLlmSpendLedger(parent?: LlmSpendLedger | null): LlmSpendLe
 			}
 			return true;
 		},
-		outstanding() {
-			const charges: LlmOutstandingCharge[] = [];
-			for (const [cacheKey, open] of unbilled) {
-				for (const charge of open) charges.push({ cacheKey, count: 1, ...charge });
-			}
-			return charges;
+		outstanding: () => snapshotCharges(unbilled),
+		settled: () => snapshotCharges(billed),
+		restore(charges) {
+			// Restoring outstanding calls must also register them in the parent.
+			restoreCharges(charges, (key, cost) => this.record(key, cost));
 		},
-		/**
-		 * Reopens charges a paused run had not billed. A pipeline can suspend mid-step — at an
-		 * `ask` gate — after its LLM call has been paid for but before the step succeeded, so
-		 * without this the charge would exist in no run: the paused one never billed it, and the
-		 * resumed one would exempt the replay that stands in for it.
-		 */
-		restore(charges: readonly LlmOutstandingCharge[] | undefined) {
-			if (!Array.isArray(charges)) return;
-			for (const charge of charges) {
-				if (!charge || typeof charge !== "object") continue;
-				if (typeof charge.cacheKey !== "string" || !charge.cacheKey) continue;
-				const count = Math.floor(Number(charge.count ?? 0));
-				if (!Number.isFinite(count) || count < 1) continue;
-				// State written before this field existed carries no cost, and a hand-edited file
-				// should not be able to invent one: only a plain object of numbers is taken.
-				const { cacheKey, count: _count, ...cost } = charge;
-				const restored = sanitizeChargeCost(cost);
-				for (let i = 0; i < count; i++) this.record(cacheKey, restored);
-			}
-		},
-		/**
-		 * The calls this run has already billed. A run that pauses carries this the way it carries
-		 * what it spent: the total says how much, and this says which calls it was for.
-		 */
-		settled() {
-			const charges: LlmOutstandingCharge[] = [];
-			for (const [cacheKey, seen] of billed) {
-				for (const charge of seen) charges.push({ cacheKey, count: 1, ...charge });
-			}
-			return charges;
-		},
-		/**
-		 * Restores what a paused run had billed, so the two halves of its accounting agree after
-		 * the pause. `cost` brings the money back; without this the run that resumes has no record
-		 * of what the money was for, and a later step that re-emits a completed LLM output — `head`
-		 * over `$live.json` — hands on a copy the fresh ledger has never heard of. It is billed on
-		 * top of the restored total: one provider call, twice in `_meta.cost` and against
-		 * `cost_limit`.
-		 *
-		 * A settled charge is only ever read against a cache key, so what this restores can excuse
-		 * a copy of a named call and nothing else. It cannot touch a live call — those settle out
-		 * of the open charges — and the spend it is reconstructing is already in the `cost` this
-		 * same state carries.
-		 */
-		restoreSettled(charges: readonly LlmOutstandingCharge[] | undefined) {
-			if (!Array.isArray(charges)) return;
-			for (const charge of charges) {
-				if (!charge || typeof charge !== "object") continue;
-				if (typeof charge.cacheKey !== "string" || !charge.cacheKey) continue;
-				const count = Math.floor(Number(charge.count ?? 0));
-				if (!Number.isFinite(count) || count < 1) continue;
-				const { cacheKey, count: _count, ...cost } = charge;
-				const restored = sanitizeChargeCost(cost);
-				for (let i = 0; i < count; i++) settle(cacheKey, restored);
-			}
+		restoreSettled(charges) {
+			restoreCharges(charges, settle);
 		},
 	};
 }

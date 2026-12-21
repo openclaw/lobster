@@ -20,6 +20,24 @@ function displayWorkflowPath(filePath: string): string {
 	return relative && !relative.startsWith("..") && !path.isAbsolute(relative) ? relative : filePath;
 }
 
+const MAX_TIMEOUT_MS = 2_147_483_647;
+
+function validateTimeout(value: number | undefined, label: string) {
+	if (value !== undefined && (!Number.isInteger(value) || value < 1 || value > MAX_TIMEOUT_MS)) {
+		throw new Error(
+			`${label} timeout_ms must be a positive integer between 1 and ${MAX_TIMEOUT_MS}`,
+		);
+	}
+}
+
+function validateCommandFields(step: WorkflowStep, label: string) {
+	for (const key of ["run", "command", "pipeline"] as const) {
+		if (step[key] !== undefined && typeof step[key] !== "string") {
+			throw new Error(`${label} ${key} must be a string`);
+		}
+	}
+}
+
 function parseWorkflowText(filePath: string, text: string): WorkflowFile {
 	const ext = path.extname(filePath).toLowerCase();
 	const parsed = ext === ".json" ? JSON.parse(text) : parseYaml(text);
@@ -90,18 +108,7 @@ function parseWorkflowText(filePath: string, text: string): WorkflowFile {
 			if (parallel.wait !== undefined && parallel.wait !== "all" && parallel.wait !== "any") {
 				throw new Error(`Workflow step ${step.id} parallel wait must be "all" or "any"`);
 			}
-			if (
-				parallel.timeout_ms !== undefined &&
-				(typeof parallel.timeout_ms !== "number" ||
-					!Number.isFinite(parallel.timeout_ms) ||
-					!Number.isInteger(parallel.timeout_ms) ||
-					parallel.timeout_ms < 1 ||
-					parallel.timeout_ms > 2_147_483_647)
-			) {
-				throw new Error(
-					`Workflow step ${step.id} parallel timeout_ms must be a positive integer between 1 and 2147483647`,
-				);
-			}
+			validateTimeout(parallel.timeout_ms, `Workflow step ${step.id} parallel`);
 
 			const branchIds = new Set<string>();
 			for (const branch of parallel.branches) {
@@ -134,21 +141,7 @@ function parseWorkflowText(filePath: string, text: string): WorkflowFile {
 						`Workflow step ${step.id} parallel branch ${branch.id} can only define one of run, command, or pipeline`,
 					);
 				}
-				if (branch.run !== undefined && typeof branch.run !== "string") {
-					throw new Error(
-						`Workflow step ${step.id} parallel branch ${branch.id} run must be a string`,
-					);
-				}
-				if (branch.command !== undefined && typeof branch.command !== "string") {
-					throw new Error(
-						`Workflow step ${step.id} parallel branch ${branch.id} command must be a string`,
-					);
-				}
-				if (branch.pipeline !== undefined && typeof branch.pipeline !== "string") {
-					throw new Error(
-						`Workflow step ${step.id} parallel branch ${branch.id} pipeline must be a string`,
-					);
-				}
+				validateCommandFields(branch, `Workflow step ${step.id} parallel branch ${branch.id}`);
 			}
 		}
 		if (step.for_each !== undefined && typeof step.for_each !== "string") {
@@ -227,21 +220,7 @@ function parseWorkflowText(filePath: string, text: string): WorkflowFile {
 						`Workflow step ${step.id} for_each sub-steps cannot contain approval or input steps`,
 					);
 				}
-				if (sub.run !== undefined && typeof sub.run !== "string") {
-					throw new Error(
-						`Workflow step ${step.id} for_each sub-step ${sub.id} run must be a string`,
-					);
-				}
-				if (sub.command !== undefined && typeof sub.command !== "string") {
-					throw new Error(
-						`Workflow step ${step.id} for_each sub-step ${sub.id} command must be a string`,
-					);
-				}
-				if (sub.pipeline !== undefined && typeof sub.pipeline !== "string") {
-					throw new Error(
-						`Workflow step ${step.id} for_each sub-step ${sub.id} pipeline must be a string`,
-					);
-				}
+				validateCommandFields(sub, `Workflow step ${step.id} for_each sub-step ${sub.id}`);
 				if (sub.workflow || sub.parallel || sub.for_each) {
 					throw new Error(
 						`Workflow step ${step.id} for_each sub-step ${sub.id} cannot define workflow, parallel, or for_each`,
@@ -295,15 +274,7 @@ function parseWorkflowText(filePath: string, text: string): WorkflowFile {
 		if (isApprovalStep(step.approval) && isInputStep(step.input)) {
 			throw new Error(`Workflow step ${step.id} cannot define both approval and input`);
 		}
-		if (step.run !== undefined && typeof step.run !== "string") {
-			throw new Error(`Workflow step ${step.id} run must be a string`);
-		}
-		if (step.command !== undefined && typeof step.command !== "string") {
-			throw new Error(`Workflow step ${step.id} command must be a string`);
-		}
-		if (step.pipeline !== undefined && typeof step.pipeline !== "string") {
-			throw new Error(`Workflow step ${step.id} pipeline must be a string`);
-		}
+		validateCommandFields(step, `Workflow step ${step.id}`);
 		if (step.input !== undefined && !isInputStep(step.input)) {
 			throw new Error(`Workflow step ${step.id} input must be an object`);
 		}
@@ -327,53 +298,18 @@ function parseWorkflowText(filePath: string, text: string): WorkflowFile {
 		}
 		if (step.approval && typeof step.approval === "object" && !Array.isArray(step.approval)) {
 			const approval = step.approval as Record<string, unknown>;
-			if (approval.initiated_by !== undefined && typeof approval.initiated_by !== "string") {
-				throw new Error(`Workflow step ${step.id} approval.initiated_by must be a string`);
+			for (const key of ["initiated_by", "initiatedBy", "required_approver", "requiredApprover"]) {
+				if (approval[key] !== undefined && typeof approval[key] !== "string") {
+					throw new Error(`Workflow step ${step.id} approval.${key} must be a string`);
+				}
 			}
-			if (approval.initiatedBy !== undefined && typeof approval.initiatedBy !== "string") {
-				throw new Error(`Workflow step ${step.id} approval.initiatedBy must be a string`);
-			}
-			if (
-				approval.required_approver !== undefined &&
-				typeof approval.required_approver !== "string"
-			) {
-				throw new Error(`Workflow step ${step.id} approval.required_approver must be a string`);
-			}
-			if (
-				approval.requiredApprover !== undefined &&
-				typeof approval.requiredApprover !== "string"
-			) {
-				throw new Error(`Workflow step ${step.id} approval.requiredApprover must be a string`);
-			}
-			if (
-				approval.require_different_approver !== undefined &&
-				typeof approval.require_different_approver !== "boolean"
-			) {
-				throw new Error(
-					`Workflow step ${step.id} approval.require_different_approver must be a boolean`,
-				);
-			}
-			if (
-				approval.requireDifferentApprover !== undefined &&
-				typeof approval.requireDifferentApprover !== "boolean"
-			) {
-				throw new Error(
-					`Workflow step ${step.id} approval.requireDifferentApprover must be a boolean`,
-				);
+			for (const key of ["require_different_approver", "requireDifferentApprover"]) {
+				if (approval[key] !== undefined && typeof approval[key] !== "boolean") {
+					throw new Error(`Workflow step ${step.id} approval.${key} must be a boolean`);
+				}
 			}
 		}
-		if (
-			step.timeout_ms !== undefined &&
-			(typeof step.timeout_ms !== "number" ||
-				!Number.isFinite(step.timeout_ms) ||
-				!Number.isInteger(step.timeout_ms) ||
-				step.timeout_ms < 1 ||
-				step.timeout_ms > 2_147_483_647)
-		) {
-			throw new Error(
-				`Workflow step ${step.id} timeout_ms must be a positive integer between 1 and 2147483647`,
-			);
-		}
+		validateTimeout(step.timeout_ms, `Workflow step ${step.id}`);
 		if (
 			step.on_error !== undefined &&
 			step.on_error !== "stop" &&
@@ -398,23 +334,13 @@ function parseWorkflowText(filePath: string, text: string): WorkflowFile {
 			if (r.backoff !== undefined && r.backoff !== "fixed" && r.backoff !== "exponential") {
 				throw new Error(`Workflow step ${step.id} retry.backoff must be "fixed" or "exponential"`);
 			}
-			if (
-				r.delay_ms !== undefined &&
-				(typeof r.delay_ms !== "number" || !Number.isFinite(r.delay_ms) || r.delay_ms < 0)
-			) {
-				throw new Error(
-					`Workflow step ${step.id} retry.delay_ms must be a finite non-negative number`,
-				);
-			}
-			if (
-				r.max_delay_ms !== undefined &&
-				(typeof r.max_delay_ms !== "number" ||
-					!Number.isFinite(r.max_delay_ms) ||
-					r.max_delay_ms < 0)
-			) {
-				throw new Error(
-					`Workflow step ${step.id} retry.max_delay_ms must be a finite non-negative number`,
-				);
+			for (const key of ["delay_ms", "max_delay_ms"] as const) {
+				const delay = r[key];
+				if (delay !== undefined && (!Number.isFinite(delay) || delay < 0)) {
+					throw new Error(
+						`Workflow step ${step.id} retry.${key} must be a finite non-negative number`,
+					);
+				}
 			}
 			if (r.jitter !== undefined && typeof r.jitter !== "boolean") {
 				throw new Error(`Workflow step ${step.id} retry.jitter must be a boolean`);
