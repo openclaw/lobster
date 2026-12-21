@@ -115,12 +115,22 @@ test("cli graph supports --format dot", async () => {
 	assert.match(result.stdout, /"gate" \[shape=diamond/);
 });
 
-test("cli graph rejects unsupported formats", async () => {
+test("cli graph rejects unsupported formats and empty --format values", async (t) => {
 	const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), "lobster-graph-bad-format-"));
+	t.after(() => fsp.rm(tmpDir, { recursive: true, force: true }));
 	const filePath = path.join(tmpDir, "workflow.lobster");
 	await fsp.writeFile(filePath, "steps:\n  - id: s\n    run: echo ok\n", "utf8");
 
-	const result = runCli(["graph", "--file", filePath, "--format", "svg"]);
-	assert.equal(result.status, 2);
-	assert.match(result.stderr, /graph --format must be one of: mermaid, dot, ascii/);
+	for (const formatArgs of [
+		["--format", "svg"],
+		["--format"],
+		["--format", ""],
+		["--format="],
+		["--format", "dot", "--format"],
+	]) {
+		const result = runCli(["graph", "--file", filePath, ...formatArgs]);
+		assert.equal(result.status, 2, `args=${JSON.stringify(formatArgs)} stdout=${result.stdout}`);
+		assert.match(result.stderr, /graph --format must be one of: mermaid, dot, ascii/);
+		assert.equal(result.stdout, "");
+	}
 });

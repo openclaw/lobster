@@ -4,6 +4,10 @@ All notable changes to Lobster will be documented in this file.
 
 ## Unreleased
 
+- Reject missing and empty `lobster graph --format` values with exit code 2. Omitting the flag still selects Mermaid. Thanks @KrasimirKralev. #244
+
+- Include the file path in JSON parse errors from `state.get` and `lobster resume` while preserving the original syntax error. Thanks @KrasimirKralev. #245
+
 - Update the fast-uri override to 4.2.4 and refresh Node.js 22/24 checks, pnpm, TypeScript, Oxfmt and Oxlint. The Node.js 22 floor and two-day dependency cooldown stay in place.
 
 - Define host-owned external approvals with private continuation credentials, trusted checkpoint binding, and fail-closed decision handling. Thanks @aaas-love-automation. #230

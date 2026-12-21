@@ -84,6 +84,7 @@ conventional interrupt exit status.
 - `pick` and `map` preserve field names such as `__proto__` as ordinary own data fields.
 - `json`, `table`: renderers
 - `approve`: approval gate (TTY prompt or `--emit` for OpenClaw integration)
+- `state.set <key>` saves a JSON value and `state.get <key>` reads it. A missing key returns `null`. If a saved value or resume checkpoint contains invalid JSON, `state.get` or `lobster resume` reports the file path and parser error.
 
 In top-level `--mode tool` pipelines (including resumes and the core tool API), `json` and `table` preserve typed items in the single JSON envelope instead of writing terminal output. Human-mode rendering and rendered output captured within workflow-file steps remain unchanged.
 
@@ -212,7 +213,7 @@ Commands are re-run on resume, so they must be idempotent until `requestInput` r
 
 ## Visualizing workflows
 
-Use `lobster graph` to inspect workflow structure before execution.
+Use `lobster graph` to inspect workflow structure before execution. Omit `--format` for Mermaid. If you supply the flag, it requires `mermaid`, `dot`, or `ascii`. An empty or missing value exits with code 2 and prints no graph.
 
 ```bash
 lobster graph --help
