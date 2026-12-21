@@ -20,26 +20,22 @@ import type {
 import { promises as fsp } from "node:fs";
 import path from "node:path";
 
-import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { PassThrough } from "node:stream";
 
 import { parsePipeline } from "../parser.js";
 import { runPipeline } from "../runtime.js";
-import { encodeToken, decodeToken } from "../token.js";
+import { decodeToken } from "../token.js";
+import { completeCheckpoint, isStoredPipeline, publishCheckpoint } from "../state/checkpoint.js";
 import {
 	cleanupApprovalIndexByStateKey,
 	consumeResumeState,
-	createApprovalIndex,
 	deleteStateJsonWithBoundedResumeCleanup,
-	deleteResumeStateWithRollback,
 	deleteStateJson,
 	deleteUnconsumedResumeState,
-	findApprovalIdByStateKey,
 	isConsumedResumeState,
 	readStateJsonWithLock,
 	restoreConsumedResumeState,
-	writeStateJson,
 	stableStringify,
 } from "../state/store.js";
 import { readLineFromStream } from "../read_line.js";
@@ -67,16 +63,7 @@ import {
 import { runAbortableProcess } from "../abortable_process.js";
 
 export { loadWorkflowFile } from "./load.js";
-export type {
-	WorkflowFile,
-	ParallelBranch,
-	ParallelConfig,
-	WorkflowStep,
-	WorkflowApproval,
-	WorkflowInputRequest,
-	WorkflowStepResult,
-	WorkflowRunResult,
-} from "./types.js";
+export type { WorkflowFile, WorkflowRunResult } from "./types.js";
 
 type RunContext = {
 	stdin: NodeJS.ReadableStream;
@@ -478,34 +465,53 @@ export async function runWorkflowFile({
 			CostTracker.parsePricingFromEnv(ctx.env, ctx.stderr),
 			ctx.stderr,
 		);
-		// A gate pauses a run, it does not reset its spend: seed this run with what the paused
-		// run recorded, so `_meta.cost` covers the whole workflow and `cost_limit` cannot be
-		// walked past one gate at a time. A replay of a call billed before the pause then stays
-		// exempt, which is what an empty ledger already means for a charge someone else settled.
+		// Restore both paid and outstanding usage. JSON loses the private marks on billed results.
 		const pausedCost = resumeState && "cost" in resumeState ? resumeState.cost : undefined;
 		costTracker.restore(pausedCost?.byStep);
-		// One ledger per run: a live call this run paid for can be recovered from the replay a
-		// retry produced, and a cache entry written by any other run has nothing to claim here.
 		const llmSpendLedger = createLlmSpendLedger(composingSpendLedger(ctx));
-		// A pipeline that paused at an `ask` gate had already paid for its LLM call without
-		// billing it, so the charge travels in the same resume state and reopens here. It is the
-		// same run continuing, which is why this cannot hand a charge to an unrelated one.
 		llmSpendLedger.restore(
 			resumeState && "llmSpend" in resumeState ? resumeState.llmSpend : undefined,
 		);
-		// The completed steps come back as JSON, so an LLM output among them has lost everything
-		// this process attached to it. A later step that re-emits one hands on a copy that still
-		// names its call, and the restored record is what lets that copy be recognized as one the
-		// paused run already paid for rather than billed a second time on top of `cost`.
-		llmSpendLedger.restoreSettled(
-			resumeState && "llmBilled" in resumeState ? resumeState.llmBilled : undefined,
-		);
-		// Completed results lost their symbol keys when the pause was persisted. Restore those
-		// private marks only at this trusted resume boundary; ordinary command JSON stays billable.
-		restoreLlmProvenance(
-			results,
-			resumeState && "llmBilled" in resumeState ? resumeState.llmBilled : undefined,
-		);
+		const billed = resumeState && "llmBilled" in resumeState ? resumeState.llmBilled : undefined;
+		llmSpendLedger.restoreSettled(billed);
+		restoreLlmProvenance(results, billed);
+
+		const saveGate = (
+			resumeAtIndex: number,
+			gate:
+				| { approvalStepId: string; approvalIdentity: WorkflowApprovalIdentity }
+				| {
+						inputStepId: string;
+						inputSchema: unknown;
+						inputSubject: unknown;
+						inputKind?: "pipeline_command";
+						pipelineInput?: WorkflowPipelineInputResumeState;
+				  },
+		) => {
+			const outstanding = llmSpendLedger.outstanding();
+			const settled = llmSpendLedger.settled();
+			return publishCheckpoint({
+				kind: "workflow-file",
+				env: ctx.env,
+				approval: "approvalStepId" in gate,
+				state: {
+					filePath: resolvedFilePath,
+					resumeAtIndex,
+					steps: results,
+					args: resolvedArgs,
+					...gate,
+					...(costTracker.hasUsage() ? { cost: costTracker.getSummary() } : null),
+					...(outstanding.length ? { llmSpend: outstanding } : null),
+					...(settled.length ? { llmBilled: settled } : null),
+				} satisfies Omit<WorkflowResumeState, "createdAt">,
+				previousStateKey: consumedResumeStateKey,
+				previousState: resumeState,
+				previousStateConsumed: resumeStateConsumed,
+				signal: ctx.signal,
+				assertInvocationCurrent: ctx.assertInvocationCurrent,
+			});
+		};
+
 		let lastStepId: string | null =
 			resumeState?.inputStepId ?? findLastCompletedStepId(steps, results);
 
@@ -535,67 +541,17 @@ export async function runWorkflowFile({
 						subject,
 						maxEnvelopeBytes: resolveToolEnvelopeMaxBytes(ctx.env),
 					});
-					let stateKey: string | undefined;
-					try {
-						stateKey = await saveWorkflowResumeState(
-							ctx.env,
-							{
-								filePath: resolvedFilePath,
-								resumeAtIndex: idx + 1,
-								steps: results,
-								args: resolvedArgs,
-								inputStepId: step.id,
-								inputSchema: step.input.responseSchema,
-								// Preserve the full resolved subject for resume semantics; the tool
-								// envelope may contain a truncated preview to stay within size limits.
-								inputSubject: subject,
-								...(costTracker.hasUsage() ? { cost: costTracker.getSummary() } : null),
-								...(llmSpendLedger.outstanding().length
-									? { llmSpend: llmSpendLedger.outstanding() }
-									: null),
-								...(llmSpendLedger.settled().length
-									? { llmBilled: llmSpendLedger.settled() }
-									: null),
-								supersededResumeStateKeys: collectSupersededWorkflowResumeStateKeys(
-									consumedResumeStateKey,
-									resumeState,
-								),
-								createdAt: new Date().toISOString(),
-							},
-							ctx.signal,
-							ctx.assertInvocationCurrent,
-						);
-						ctx.assertInvocationCurrent?.();
-
-						await publishWorkflowResumeStateReplacement({
-							env: ctx.env,
-							previousStateKey: consumedResumeStateKey,
-							expectedPreviousState: resumeState,
-							previousStateConsumed: resumeStateConsumed,
-							replacementStateKey: stateKey,
-							signal: ctx.signal,
-							assertInvocationCurrent: ctx.assertInvocationCurrent,
-						});
-
-						const resumeToken = encodeToken({
-							protocolVersion: 1,
-							v: 1,
-							kind: "workflow-file",
-							stateKey,
-						} satisfies WorkflowResumePayload);
-
-						return {
-							status: "needs_input",
-							output: [],
-							requiresInput: {
-								...inputRequest,
-								resumeToken,
-							},
-						};
-					} catch (err) {
-						if (stateKey) await discardWorkflowResumeState(ctx.env, stateKey);
-						throw err;
-					}
+					// Keep the full subject even when the prompt contains only a preview.
+					const { resumeToken } = await saveGate(idx + 1, {
+						inputStepId: step.id,
+						inputSchema: step.input.responseSchema,
+						inputSubject: subject,
+					});
+					return {
+						status: "needs_input",
+						output: [],
+						requiresInput: { ...inputRequest, resumeToken },
+					};
 				}
 
 				ctx.stdout.write(`${step.input.prompt}\n`);
@@ -1146,67 +1102,18 @@ export async function runWorkflowFile({
 						subject: err.request.subject,
 						maxEnvelopeBytes: resolveToolEnvelopeMaxBytes(ctx.env),
 					});
-					let stateKey: string | undefined;
-					try {
-						stateKey = await saveWorkflowResumeState(
-							ctx.env,
-							{
-								filePath: resolvedFilePath,
-								resumeAtIndex: idx,
-								steps: results,
-								args: resolvedArgs,
-								inputStepId: err.stepId,
-								inputKind: "pipeline_command",
-								inputSchema: err.request.responseSchema,
-								inputSubject: err.request.subject,
-								pipelineInput: err.pipelineInput,
-								...(costTracker.hasUsage() ? { cost: costTracker.getSummary() } : null),
-								...(llmSpendLedger.outstanding().length
-									? { llmSpend: llmSpendLedger.outstanding() }
-									: null),
-								...(llmSpendLedger.settled().length
-									? { llmBilled: llmSpendLedger.settled() }
-									: null),
-								supersededResumeStateKeys: collectSupersededWorkflowResumeStateKeys(
-									consumedResumeStateKey,
-									resumeState,
-								),
-								createdAt: new Date().toISOString(),
-							},
-							ctx.signal,
-							ctx.assertInvocationCurrent,
-						);
-						ctx.assertInvocationCurrent?.();
-
-						await publishWorkflowResumeStateReplacement({
-							env: ctx.env,
-							previousStateKey: consumedResumeStateKey,
-							expectedPreviousState: resumeState,
-							previousStateConsumed: resumeStateConsumed,
-							replacementStateKey: stateKey,
-							signal: ctx.signal,
-							assertInvocationCurrent: ctx.assertInvocationCurrent,
-						});
-
-						const resumeToken = encodeToken({
-							protocolVersion: 1,
-							v: 1,
-							kind: "workflow-file",
-							stateKey,
-						} satisfies WorkflowResumePayload);
-
-						return {
-							status: "needs_input",
-							output: [],
-							requiresInput: {
-								...inputRequest,
-								resumeToken,
-							},
-						};
-					} catch (stateError) {
-						if (stateKey) await discardWorkflowResumeState(ctx.env, stateKey);
-						throw stateError;
-					}
+					const { resumeToken } = await saveGate(idx, {
+						inputStepId: err.stepId,
+						inputKind: "pipeline_command",
+						inputSchema: err.request.responseSchema,
+						inputSubject: err.request.subject,
+						pipelineInput: err.pipelineInput,
+					});
+					return {
+						status: "needs_input",
+						output: [],
+						requiresInput: { ...inputRequest, resumeToken },
+					};
 				}
 				if (err instanceof RequestInputResumeError) {
 					throw err;
@@ -1286,72 +1193,12 @@ export async function runWorkflowFile({
 				}
 
 				if (ctx.mode === "tool" || !isInteractive(ctx.stdin)) {
-					let stateKey: string | undefined;
-					try {
-						stateKey = await saveWorkflowResumeState(
-							ctx.env,
-							{
-								filePath: resolvedFilePath,
-								resumeAtIndex: idx + 1,
-								steps: results,
-								args: resolvedArgs,
-								approvalStepId: step.id,
-								approvalIdentity,
-								...(costTracker.hasUsage() ? { cost: costTracker.getSummary() } : null),
-								...(llmSpendLedger.outstanding().length
-									? { llmSpend: llmSpendLedger.outstanding() }
-									: null),
-								...(llmSpendLedger.settled().length
-									? { llmBilled: llmSpendLedger.settled() }
-									: null),
-								supersededResumeStateKeys: collectSupersededWorkflowResumeStateKeys(
-									consumedResumeStateKey,
-									resumeState,
-								),
-								createdAt: new Date().toISOString(),
-							},
-							ctx.signal,
-							ctx.assertInvocationCurrent,
-						);
-						ctx.assertInvocationCurrent?.();
-
-						const approvalId = await createApprovalIndex({
-							env: ctx.env,
-							stateKey,
-							options: { assertInvocationCurrent: ctx.assertInvocationCurrent },
-						});
-						ctx.signal?.throwIfAborted();
-						ctx.assertInvocationCurrent?.();
-						await publishWorkflowResumeStateReplacement({
-							env: ctx.env,
-							previousStateKey: consumedResumeStateKey,
-							expectedPreviousState: resumeState,
-							previousStateConsumed: resumeStateConsumed,
-							replacementStateKey: stateKey,
-							signal: ctx.signal,
-							assertInvocationCurrent: ctx.assertInvocationCurrent,
-						});
-
-						const resumeToken = encodeToken({
-							protocolVersion: 1,
-							v: 1,
-							kind: "workflow-file",
-							stateKey,
-						} satisfies WorkflowResumePayload);
-
-						return {
-							status: "needs_approval",
-							output: [],
-							requiresApproval: {
-								...approval,
-								resumeToken,
-								...(approvalId ? { approvalId } : null),
-							},
-						};
-					} catch (err) {
-						if (stateKey) await discardWorkflowResumeState(ctx.env, stateKey);
-						throw err;
-					}
+					const checkpoint = await saveGate(idx + 1, { approvalStepId: step.id, approvalIdentity });
+					return {
+						status: "needs_approval",
+						output: [],
+						requiresApproval: { ...approval, ...checkpoint },
+					};
 				}
 
 				ctx.stdout.write(`${approval.prompt} [y/N] `);
@@ -1383,39 +1230,15 @@ export async function runWorkflowFile({
 
 		const output = lastStepId ? toOutputItems(results[lastStepId]) : [];
 		if (consumedResumeStateKey) {
-			if (!resumeStateConsumed) {
-				await cleanupSupersededWorkflowResumeStates(
-					ctx.env,
-					resumeState?.supersededResumeStateKeys,
-				);
-				ctx.assertInvocationCurrent?.();
-			}
-			if (resumeStateConsumed) {
-				ctx.signal?.throwIfAborted();
-				await deleteStateJson({
-					env: ctx.env,
-					key: consumedResumeStateKey,
-					signal: ctx.signal,
-				});
-				ctx.signal?.throwIfAborted();
-			} else {
-				const deleted = await deleteResumeStateWithRollback({
-					env: ctx.env,
-					key: consumedResumeStateKey,
-					expectedState: resumeState,
-					signal: ctx.signal,
-					assertInvocationCurrent: ctx.assertInvocationCurrent,
-				});
-				if (!deleted) {
-					throw new Error("Workflow resume state not found");
-				}
-			}
-			if (resumeStateConsumed) {
-				await cleanupSupersededWorkflowResumeStates(
-					ctx.env,
-					resumeState?.supersededResumeStateKeys,
-				);
-			}
+			const deleted = await completeCheckpoint({
+				env: ctx.env,
+				key: consumedResumeStateKey,
+				state: resumeState,
+				consumed: resumeStateConsumed,
+				signal: ctx.signal,
+				assertInvocationCurrent: ctx.assertInvocationCurrent,
+			});
+			if (!deleted) throw new Error("Workflow resume state not found");
 		} else {
 			ctx.signal?.throwIfAborted();
 		}
@@ -1472,10 +1295,6 @@ export async function runWorkflowFile({
 	}
 }
 
-// Returns a human-readable note if a step.stdin value references a prior step's
-// output. Because dry-run placeholders have no actual stdout/json, we surface
-// this so users know the value is unknown at plan time rather than silently
-// resolving to an empty string.
 export function decodeWorkflowResumePayload(payload: unknown): WorkflowResumePayload | null {
 	if (!payload || typeof payload !== "object") return null;
 	const data = payload as Partial<WorkflowResumePayload>;
@@ -1490,163 +1309,6 @@ export function decodeWorkflowResumePayload(payload: unknown): WorkflowResumePay
 	if (!data.steps || typeof data.steps !== "object") throw new Error("Invalid workflow token");
 	if (!data.args || typeof data.args !== "object") throw new Error("Invalid workflow token");
 	return data as WorkflowResumePayload;
-}
-
-async function saveWorkflowResumeState(
-	env: Record<string, string | undefined>,
-	state: WorkflowResumeState,
-	signal?: AbortSignal,
-	assertInvocationCurrent?: () => void,
-) {
-	const stateKey = `workflow_resume_${randomUUID()}`;
-	try {
-		signal?.throwIfAborted();
-		assertInvocationCurrent?.();
-		await writeStateJson({
-			env,
-			key: stateKey,
-			value: state,
-			signal,
-			atomicWriteOptions: { assertInvocationCurrent },
-		});
-		signal?.throwIfAborted();
-		assertInvocationCurrent?.();
-		return stateKey;
-	} catch (err) {
-		if (signal?.aborted || assertInvocationCurrent) {
-			await discardWorkflowResumeState(env, stateKey);
-		}
-		throw err;
-	}
-}
-
-type WorkflowResumeReplacement = {
-	env: Record<string, string | undefined>;
-	previousStateKey: string | null;
-	expectedPreviousState: WorkflowResumeState | WorkflowResumePayload | null;
-	previousStateConsumed: boolean;
-	replacementStateKey: string;
-	signal?: AbortSignal;
-	assertInvocationCurrent?: () => void;
-};
-
-async function publishWorkflowResumeStateReplacement(params: WorkflowResumeReplacement) {
-	let previousApprovalId: string | null = null;
-	if (params.previousStateKey && !params.previousStateConsumed) {
-		previousApprovalId = await findApprovalIdByStateKey({
-			env: params.env,
-			stateKey: params.previousStateKey,
-		});
-		params.assertInvocationCurrent?.();
-	}
-	let claimId: string | undefined;
-	try {
-		const replacement = await replaceWorkflowResumeState(params);
-		if (!replacement.replaced) throw new Error("Workflow resume state not found");
-		claimId = replacement.claimId;
-		params.assertInvocationCurrent?.();
-		if (params.previousStateKey && params.previousStateKey !== params.replacementStateKey) {
-			await cleanupApprovalIndexByStateKey({
-				env: params.env,
-				stateKey: params.previousStateKey,
-			}).catch(() => {});
-		}
-		params.assertInvocationCurrent?.();
-	} catch (err) {
-		if (claimId && params.previousStateKey && params.expectedPreviousState) {
-			await restoreConsumedResumeState({
-				env: params.env,
-				key: params.previousStateKey,
-				expectedState: params.expectedPreviousState,
-				claimId,
-				approvalId: previousApprovalId ?? undefined,
-			}).catch(() => false);
-		}
-		throw err;
-	}
-}
-
-async function replaceWorkflowResumeState({
-	env,
-	previousStateKey,
-	expectedPreviousState,
-	previousStateConsumed,
-	replacementStateKey,
-	signal,
-	assertInvocationCurrent,
-}: WorkflowResumeReplacement) {
-	if (!previousStateKey || previousStateKey === replacementStateKey) {
-		signal?.throwIfAborted();
-		assertInvocationCurrent?.();
-		return { replaced: true as const };
-	}
-	if (previousStateConsumed) {
-		signal?.throwIfAborted();
-		assertInvocationCurrent?.();
-		return { replaced: true as const };
-	}
-	if (!expectedPreviousState) return { replaced: false as const };
-
-	let claimId: string | undefined;
-	try {
-		const consumption = await consumeResumeState({
-			env,
-			key: previousStateKey,
-			expectedState: expectedPreviousState,
-			signal,
-		});
-		if (!consumption.consumed) return { replaced: false as const };
-		claimId = consumption.claimId;
-		// Keep the consumed marker until terminal cleanup. It is the atomic
-		// predecessor-to-successor handoff and prevents another resume from
-		// creating a competing successor after this call returns.
-		signal?.throwIfAborted();
-		assertInvocationCurrent?.();
-		return { replaced: true as const, claimId };
-	} catch (err) {
-		if (claimId) {
-			await restoreConsumedResumeState({
-				env,
-				key: previousStateKey,
-				expectedState: expectedPreviousState,
-				claimId,
-			}).catch(() => {});
-		}
-		throw err;
-	}
-}
-
-function collectSupersededWorkflowResumeStateKeys(
-	previousStateKey: string | null,
-	previousState: WorkflowResumeState | WorkflowResumePayload | null,
-) {
-	return [
-		...(previousState?.supersededResumeStateKeys ?? []),
-		...(previousStateKey ? [previousStateKey] : []),
-	].filter((stateKey, index, all) => stateKey && all.indexOf(stateKey) === index);
-}
-
-async function cleanupSupersededWorkflowResumeStates(
-	env: Record<string, string | undefined>,
-	stateKeys: string[] | undefined,
-) {
-	for (const stateKey of stateKeys ?? []) {
-		try {
-			if (isConsumedResumeState(await readStateJsonWithLock({ env, key: stateKey }))) {
-				await deleteStateJson({ env, key: stateKey });
-			}
-		} catch {
-			// The completed successor makes retained ancestor markers safe.
-		}
-	}
-}
-
-async function discardWorkflowResumeState(
-	env: Record<string, string | undefined>,
-	stateKey: string,
-) {
-	await cleanupApprovalIndexByStateKey({ env, stateKey }).catch(() => {});
-	await deleteStateJson({ env, key: stateKey }).catch(() => {});
 }
 
 export function alternateWorkflowResumeStateKey(stateKey: string): string | null {
@@ -1735,8 +1397,7 @@ function validateWorkflowPipelineInputResumeState(
 ): WorkflowPipelineInputResumeState {
 	if (!value || typeof value !== "object") throw new Error("Invalid workflow resume state");
 	const data = value as Partial<WorkflowPipelineInputResumeState>;
-	if (!Array.isArray(data.pipeline)) throw new Error("Invalid workflow resume state");
-	validateWorkflowPipelineShape(data.pipeline);
+	if (!isStoredPipeline(data.pipeline)) throw new Error("Invalid workflow resume state");
 	if (
 		typeof data.resumeAtIndex !== "number" ||
 		!Number.isInteger(data.resumeAtIndex) ||
@@ -1748,20 +1409,6 @@ function validateWorkflowPipelineInputResumeState(
 	if (!Array.isArray(data.items)) throw new Error("Invalid workflow resume state");
 	data.commandInput = validateCommandInputState(data.commandInput);
 	return data as WorkflowPipelineInputResumeState;
-}
-
-function validateWorkflowPipelineShape(pipeline: unknown[]) {
-	for (const stage of pipeline) {
-		if (!stage || typeof stage !== "object") throw new Error("Invalid workflow resume state");
-		const data = stage as Record<string, unknown>;
-		if (typeof data.name !== "string" || data.name.length === 0) {
-			throw new Error("Invalid workflow resume state");
-		}
-		if (!data.args || typeof data.args !== "object" || Array.isArray(data.args)) {
-			throw new Error("Invalid workflow resume state");
-		}
-		if (typeof data.raw !== "string") throw new Error("Invalid workflow resume state");
-	}
 }
 
 function extractApprovalRequest(

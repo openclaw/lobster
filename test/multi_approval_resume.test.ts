@@ -4,6 +4,7 @@ import { spawnSync } from "node:child_process";
 import path from "node:path";
 import os from "node:os";
 import { promises as fsp } from "node:fs";
+import { resumeToolRequest, runToolRequest } from "../src/core/tool_runtime.js";
 
 function runTool(pipeline, env) {
 	const bin = path.join(process.cwd(), "bin", "lobster.js");
@@ -56,4 +57,37 @@ test("two approve gates can be resumed sequentially", async () => {
 	const files = await fsp.readdir(stateDir);
 	const pipelineResumeFiles = files.filter((name) => name.startsWith("pipeline_resume_"));
 	assert.deepEqual(pipelineResumeFiles, []);
+});
+
+test("an input gate between approvals retires the old ID and passes the response forward", async (t) => {
+	const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "lobster-mixed-gates-"));
+	t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+	const ctx = { env: { LOBSTER_STATE_DIR: dir } };
+	const first = await runToolRequest({
+		pipeline: `approve --prompt first | ask --schema '{"type":"object"}' | approve --prompt last | pick city`,
+		ctx,
+	});
+	assert.equal(first.status, "needs_approval");
+	const approvalId = first.requiresApproval.approvalId;
+	assert.ok(approvalId);
+
+	const input = await resumeToolRequest({ approvalId, approved: true, ctx });
+	assert.equal(input.status, "needs_input");
+	assert.equal(input.requiresApproval, null);
+	assert.equal((await resumeToolRequest({ approvalId, approved: true, ctx })).ok, false);
+	const token = input.requiresInput.resumeToken;
+	const response = { city: "Vienna", country: "Austria" };
+	const last = await resumeToolRequest({ token, response, ctx });
+	assert.equal(last.status, "needs_approval");
+	assert.deepEqual(last.requiresApproval.items, [response]);
+	assert.equal((await resumeToolRequest({ token, response, ctx })).ok, false);
+
+	const done = await resumeToolRequest({
+		approvalId: last.requiresApproval.approvalId,
+		approved: true,
+		ctx,
+	});
+	assert.equal(done.status, "ok");
+	assert.deepEqual(done.output, [{ city: "Vienna" }]);
+	assert.deepEqual(await fsp.readdir(dir), []);
 });
