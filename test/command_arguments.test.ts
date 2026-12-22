@@ -70,6 +70,8 @@ for (const alias of ["openclaw.invoke", "clawd.invoke"]) {
 					`bin/${alias}.js`,
 					"--url",
 					`http://127.0.0.1:${address.port}`,
+					"--item-key",
+					"-h",
 					"--tool",
 					"proof",
 					"--action",

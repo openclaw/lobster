@@ -257,6 +257,23 @@ async function handleRun({ argv, registry, signal }: CliRequest) {
 	}
 
 	const pipelineString = rest.join(" ");
+	const topic = /^([^\s|]+)\s+(?:--help|-h)$/.exec(pipelineString.trim())?.[1];
+	const helpCommand = topic && registry.get(topic);
+	if (helpCommand) {
+		const text = helpCommand.help();
+		if (normalizedMode === "tool") {
+			writeToolEnvelope({
+				ok: true,
+				status: "ok",
+				output: [text],
+				requiresApproval: null,
+				requiresInput: null,
+			});
+		} else {
+			process.stdout.write(text);
+		}
+		return;
+	}
 
 	let pipeline;
 	try {

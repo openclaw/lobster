@@ -7,10 +7,14 @@ function quotePipelineArgument(value) {
 }
 
 export function runInvoke(commandName) {
-	const pipeline = [commandName, ...process.argv.slice(2).map(quotePipelineArgument)].join(" ");
+	const args = process.argv.slice(2);
+	const invocation =
+		args.includes("--help") || args[0] === "-h"
+			? ["help", commandName]
+			: [[commandName, ...args.map(quotePipelineArgument)].join(" ")];
 	const result = spawnSync(
 		process.execPath,
-		[fileURLToPath(new URL("./lobster.js", import.meta.url)), pipeline],
+		[fileURLToPath(new URL("./lobster.js", import.meta.url)), ...invocation],
 		{ stdio: "inherit", env: process.env },
 	);
 	if (result.error)

@@ -26,6 +26,7 @@ export const pickCommand = {
 			.map((s) => s.trim())
 			.filter(Boolean);
 
+		if (!fields.length) throw new Error("pick requires a comma-separated field list");
 		return {
 			output: (async function* () {
 				for await (const item of input) {

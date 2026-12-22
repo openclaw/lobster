@@ -1,3 +1,4 @@
+import { validatePrTarget } from "./read_pr.js";
 import { buildPrChangeSummary, formatPrChangeMessage } from "./snapshot.js";
 import { Lobster } from "../../sdk/index.js";
 import { diffLast } from "../../sdk/primitives/diff.js";
@@ -7,8 +8,7 @@ export function prMonitor(options) {
 	const { repo, pr, changesOnly = false, summaryOnly = false } = options;
 	const key = options.key ?? `github.pr:${repo}#${pr}`;
 
-	if (!repo) throw new Error("prMonitor requires repo");
-	if (!pr) throw new Error("prMonitor requires pr");
+	validatePrTarget(options, "prMonitor");
 
 	return new Lobster({ signal: options.signal })
 		.pipe(ghPrView({ repo, pr }))
@@ -97,8 +97,7 @@ export function prMonitorNotify(options) {
 	const { repo, pr } = options;
 	const key = options.key ?? `github.pr:${repo}#${pr}`;
 
-	if (!repo) throw new Error("prMonitorNotify requires repo");
-	if (!pr) throw new Error("prMonitorNotify requires pr");
+	validatePrTarget(options, "prMonitorNotify");
 
 	return new Lobster({ signal: options.signal })
 		.pipe(ghPrView({ repo, pr }))

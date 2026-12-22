@@ -14,6 +14,17 @@ const DEFAULT_FIELDS = [
 	"updatedAt",
 ];
 
+export function validatePrTarget(
+	{ repo, pr, key }: { repo: string; pr: string | number; key?: string },
+	command: string,
+) {
+	if (typeof repo !== "string" || !repo.trim()) throw new Error(`${command} requires repo`);
+	if (!pr || !String(pr).trim()) throw new Error(`${command} requires pr`);
+	if (key !== undefined && (typeof key !== "string" || !key.trim())) {
+		throw new Error(`${command} requires a nonblank state key`);
+	}
+}
+
 export async function runGithubPr({
 	repo,
 	pr,

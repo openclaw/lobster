@@ -4,6 +4,9 @@ All notable changes to Lobster will be documented in this file.
 
 ## Unreleased
 
+- Reject missing and blank pipeline targets, filters, resume selectors and explicit dry-run values before dispatch. Gmail commands now reject unsupported account overrides.
+- Print help without invoking a gateway in both standalone invoke commands and quoted command help. Keep tool-mode help in a JSON envelope.
+
 - Development: use the tiny AWS Crabbox class and automatic root disk sizing for routine checks.
 
 - Read interactive replies exactly once when part of the line was already buffered, and preserve UTF-8 characters split across input chunks.

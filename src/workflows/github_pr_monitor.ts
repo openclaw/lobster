@@ -1,5 +1,5 @@
 import { diffAndStore } from "../state/store.js";
-import { runGithubPr, parseGithubPr } from "../recipes/github/read_pr.js";
+import { runGithubPr, parseGithubPr, validatePrTarget } from "../recipes/github/read_pr.js";
 import { buildPrChangeSummary, formatPrChangeMessage } from "../recipes/github/snapshot.js";
 export { buildPrChangeSummary } from "../recipes/github/snapshot.js";
 
@@ -7,7 +7,7 @@ export async function runGithubPrMonitorWorkflow({ args, ctx }) {
 	ctx.signal?.throwIfAborted();
 	const repo = args.repo;
 	const pr = args.pr;
-	if (!repo || !pr) throw new Error("github.pr.monitor requires args.repo and args.pr");
+	validatePrTarget(args, "github.pr.monitor");
 
 	const key = args.key ?? `github.pr:${repo}#${pr}`;
 	const changesOnly = Boolean(args.changesOnly);

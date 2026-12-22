@@ -14,22 +14,14 @@ export function parseResumeArgs(argv) {
 
 	for (let i = 0; i < argv.length; i++) {
 		const tok = argv[i];
-		if (tok === "--token") {
-			args.token = argv[i + 1];
-			i++;
-			continue;
-		}
-		if (tok.startsWith("--token=")) {
-			args.token = tok.slice("--token=".length);
-			continue;
-		}
-		if (tok === "--id") {
-			args.approvalId = argv[i + 1];
-			i++;
-			continue;
-		}
-		if (tok.startsWith("--id=")) {
-			args.approvalId = tok.slice("--id=".length);
+		const [flag] = tok.split("=", 1);
+		if (flag === "--id" || flag === "--token") {
+			const value = tok === flag ? argv[++i] : tok.slice(flag.length + 1);
+			if (!value?.trim() || (tok === flag && value.startsWith("--"))) {
+				throw new Error(`resume ${flag} requires a value`);
+			}
+			if (flag === "--id") args.approvalId = value;
+			else args.token = value;
 			continue;
 		}
 		if (tok === "--response-json") {

@@ -1,11 +1,10 @@
 import { drain, streamOf } from "../../../streams.js";
-import { runGithubPr, parseGithubPr } from "../read_pr.js";
+import { runGithubPr, parseGithubPr, validatePrTarget } from "../read_pr.js";
 
 export function ghPrView(options) {
 	const { repo, pr } = options;
 
-	if (!repo) throw new Error("ghPrView requires repo");
-	if (!pr) throw new Error("ghPrView requires pr");
+	validatePrTarget(options, "ghPrView");
 
 	return {
 		type: "github.pr.view",

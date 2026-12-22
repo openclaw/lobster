@@ -1,3 +1,4 @@
+import { requireOptionValue } from "./commands/stdlib/option_value.js";
 import { tokenizeCommand } from "./command_tokens.js";
 
 function splitPipes(input) {
@@ -44,8 +45,68 @@ function splitPipes(input) {
 	return parts;
 }
 
-function parseArgs(tokens, booleanFlags: readonly string[] = []) {
-	const args = { _: [] };
+const invokeOptions = [
+	"url",
+	"tool",
+	"action",
+	"session-key",
+	"sessionKey",
+	"item-key",
+	"itemKey",
+	"args-json",
+];
+const llmOptions = ["provider", "model", "state-key", "schema-version", "max-output-tokens"];
+const scopedOptions = new Map<string, readonly string[]>([
+	["template", ["file"]],
+	["diff.last", ["key"]],
+	["head", ["n"]],
+	["sort", ["key"]],
+	["dedupe", ["key"]],
+	["groupBy", ["key"]],
+	["map", ["wrap", "unwrap"]],
+	["approve", ["limit", "preview-limit", "previewLimit"]],
+	["workflows.run", ["name"]],
+	["gog.gmail.search", ["query", "max", "limit"]],
+	["email.triage", ["limit", "model", "state-key", "emit", "max-output-tokens"]],
+	["openclaw.invoke", invokeOptions],
+	["clawd.invoke", invokeOptions],
+	[
+		"openclaw.agent",
+		[
+			"agent",
+			"model",
+			"sessionKey",
+			"session-key",
+			"sessionId",
+			"session-id",
+			"sessionKeyTemplate",
+			"session-key-template",
+		],
+	],
+	["llm.invoke", llmOptions],
+	["llm_task.invoke", llmOptions],
+]);
+
+function parseArgs(tokens: string[], command: string) {
+	const args = { _: [] as string[] };
+	const scoped = scopedOptions.get(command);
+	function assign(key: string, value: string | true) {
+		// Validate every occurrence before a later flag can overwrite it.
+		if (scoped?.includes(key)) requireOptionValue(command, key, value);
+		if (key === "account" && (command === "gog.gmail.search" || command === "gog.gmail.send")) {
+			throw new Error(`${command} does not support --account; configure the account in gog`);
+		}
+		if (
+			(command === "gog.gmail.send" ||
+				command === "openclaw.invoke" ||
+				command === "clawd.invoke") &&
+			(key === "dry-run" || key === "dryRun") &&
+			value !== true
+		) {
+			requireOptionValue(command, key, value);
+		}
+		args[key] = value;
+	}
 
 	for (let i = 0; i < tokens.length; i++) {
 		const tok = tokens[i];
@@ -55,17 +116,17 @@ function parseArgs(tokens, booleanFlags: readonly string[] = []) {
 			if (eq !== -1) {
 				const key = tok.slice(2, eq);
 				const value = tok.slice(eq + 1);
-				args[key] = value;
+				assign(key, value);
 				continue;
 			}
 
 			const key = tok.slice(2);
 			const next = tokens[i + 1];
-			if (booleanFlags.includes(key) || next === undefined || next.startsWith("--")) {
-				args[key] = true;
+			if ((command === "exec" && key === "json") || next === undefined || next.startsWith("--")) {
+				assign(key, true);
 				continue;
 			}
-			args[key] = next;
+			assign(key, next);
 			i++;
 			continue;
 		}
@@ -84,8 +145,7 @@ export function parsePipeline(input) {
 		const tokens = tokenizeCommand(stage);
 		if (tokens.length === 0) throw new Error("Empty command stage");
 		const name = tokens[0];
-		// exec's JSON switch must not consume the child executable as its value.
-		const args = parseArgs(tokens.slice(1), name === "exec" ? ["json"] : []);
+		const args = parseArgs(tokens.slice(1), name);
 		return { name, args, raw: stage };
 	});
 }
