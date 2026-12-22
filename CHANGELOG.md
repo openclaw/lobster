@@ -22,6 +22,8 @@ All notable changes to Lobster will be documented in this file.
 
 - Name the workflow file in load errors, so a YAML syntax or validation failure in a nested `workflow:` file points at that file instead of only a line number. Thanks @KrasimirKralev.
 
+- Reject a `lobster run` or `lobster graph` `--file` flag that has no path (bare, empty, or followed by another flag) with exit code 2 and a message naming `--file`, instead of `Empty pipeline`, a stray flag read as the path, or a silently ignored trailing flag. Thanks @KrasimirKralev.
+
 ## 2026.12.2-beta.1 - 2026-12-06
 
 **Highlights:** Refresh the beta channel with the current fixed pnpm toolchain and preview input-derived OpenClaw agent session keys.

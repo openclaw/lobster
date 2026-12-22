@@ -127,7 +127,7 @@ async function handleGraph({ argv }) {
 		return;
 	}
 
-	if (!parsed.filePath) {
+	if (!parsed.filePath || parsed.fileValueMissing) {
 		process.stderr.write("graph requires a workflow file path (use --file <path>)\n");
 		process.exitCode = 2;
 		return;
@@ -184,6 +184,14 @@ async function handleRun({ argv, registry, signal }: CliRequest) {
 			"human",
 			"parse_error",
 			new Error(`--mode must be "human" or "tool", got ${JSON.stringify(mode)}`),
+		);
+		return;
+	}
+	if (parsed.fileValueMissing) {
+		reportRunError(
+			normalizedMode,
+			"parse_error",
+			new Error("run requires a workflow file path (use --file <path>)"),
 		);
 		return;
 	}
@@ -340,13 +348,17 @@ function parseCliArgs(argv: string[], command: "run" | "graph") {
 	let argsJson: string | null = null;
 	let dryRun = false;
 	let help = false;
+	let fileValueMissing = false;
 
 	for (let i = 0; i < argv.length; i++) {
 		const tok = argv[i];
 		if (tok === "--file") {
-			if (argv[i + 1]) filePath = argv[++i];
+			const value = argv[i + 1];
+			if (value && !value.startsWith("--")) filePath = argv[++i];
+			else fileValueMissing = true;
 		} else if (tok.startsWith("--file=")) {
 			filePath = tok.slice("--file=".length);
+			if (!filePath) fileValueMissing = true;
 		} else if (tok === "--args-json") {
 			argsJson = argv[++i] ?? "";
 		} else if (tok.startsWith("--args-json=")) {
@@ -369,7 +381,7 @@ function parseCliArgs(argv: string[], command: "run" | "graph") {
 		}
 	}
 	if (command === "graph" && !filePath && rest.length) filePath = rest[0];
-	return { mode, format, filePath, argsJson, dryRun, help, rest };
+	return { mode, format, filePath, fileValueMissing, argsJson, dryRun, help, rest };
 }
 
 async function resolveRunTarget(parsed: {
