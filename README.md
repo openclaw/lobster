@@ -68,6 +68,14 @@ conventional interrupt exit status.
 
 In top-level `--mode tool` pipelines (including resumes and the core tool API), `json` and `table` preserve typed items in the single JSON envelope instead of writing terminal output. Human-mode rendering and rendered output captured within workflow-file steps remain unchanged.
 
+### Explicit targets and filters
+
+Omit an optional selector to use its default. A bare, empty or whitespace-only value for a file, state key, Gmail query, result limit, workflow name, agent, session, model, provider or tool target fails before dispatch. This applies to every occurrence, including aliases. The GitHub monitor requires a nonblank repository and PR, and a nonblank key if supplied.
+
+The Gmail stages use the account configured in `gog`. They reject `--account` because they cannot forward an account override. Use `gog.gmail.send --dry-run` without a value to preview drafts. An explicitly blank dry-run value is an error.
+
+Run `lobster help <command>` for pipeline command help. The standalone `openclaw.invoke` and `clawd.invoke` executables also accept `--help` without a gateway.
+
 ## SDK cancellation
 
 Pass an `AbortSignal` to `new Lobster({ signal })` to cancel SDK `exec()` stages,
