@@ -213,3 +213,43 @@ test("run --mode human keeps the human output", () => {
 	assert.equal(result.status, 0, result.stderr);
 	assert.deepEqual(JSON.parse(result.stdout), [1]);
 });
+
+test("run rejects a --file flag without a workflow path", async (t) => {
+	const dir = await mkdtemp(join(tmpdir(), "lobster-file-flag-"));
+	t.after(() => rm(dir, { recursive: true, force: true }));
+	const workflow = join(dir, "workflow.lobster");
+	await writeFile(workflow, "steps:\n  - id: s\n    run: echo ran\n");
+	for (const fileArgs of [
+		["--file"],
+		["--file", ""],
+		["--file="],
+		["--file", "   "],
+		["--file=  "],
+		["--file", "   ", "--file", workflow],
+		["--file", workflow, "--file"],
+		["--file=", "--file", workflow],
+		["--file", "--dry-run", workflow],
+	]) {
+		const label = JSON.stringify(fileArgs);
+		const human = spawnSync(process.execPath, ["bin/lobster.js", "run", ...fileArgs], {
+			encoding: "utf8",
+		});
+		assert.equal(human.status, 2, label);
+		assert.equal(human.stdout, "", label);
+		assert.equal(
+			human.stderr,
+			"Parse error: run requires a workflow file path (use --file <path>)\n",
+			label,
+		);
+		const tool = spawnSync(
+			process.execPath,
+			["bin/lobster.js", "run", "--mode", "tool", ...fileArgs],
+			{ encoding: "utf8" },
+		);
+		assert.equal(tool.status, 2, label);
+		assert.deepEqual(JSON.parse(tool.stdout).error, {
+			type: "parse_error",
+			message: "run requires a workflow file path (use --file <path>)",
+		});
+	}
+});

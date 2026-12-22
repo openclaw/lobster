@@ -115,6 +115,29 @@ test("cli graph supports --format dot", async () => {
 	assert.match(result.stdout, /"gate" \[shape=diamond/);
 });
 
+test("cli graph rejects a --file flag without a workflow path", async (t) => {
+	const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), "lobster-graph-file-flag-"));
+	t.after(() => fsp.rm(tmpDir, { recursive: true, force: true }));
+	const filePath = path.join(tmpDir, "workflow.lobster");
+	await fsp.writeFile(filePath, "steps:\n  - id: s\n    run: echo ok\n", "utf8");
+
+	for (const fileArgs of [
+		["--file"],
+		["--file="],
+		["--file", "   "],
+		["--file=  "],
+		["--file", "   ", "--file", filePath],
+		["--file", filePath, "--file"],
+		["--file=", filePath],
+		["--file", "--format", "dot", filePath],
+	]) {
+		const result = runCli(["graph", ...fileArgs]);
+		assert.equal(result.status, 2, `args=${JSON.stringify(fileArgs)} stdout=${result.stdout}`);
+		assert.equal(result.stderr, "graph requires a workflow file path (use --file <path>)\n");
+		assert.equal(result.stdout, "");
+	}
+});
+
 test("cli graph rejects unsupported formats and empty --format values", async (t) => {
 	const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), "lobster-graph-bad-format-"));
 	t.after(() => fsp.rm(tmpDir, { recursive: true, force: true }));
@@ -132,5 +155,14 @@ test("cli graph rejects unsupported formats and empty --format values", async (t
 		assert.equal(result.status, 2, `args=${JSON.stringify(formatArgs)} stdout=${result.stdout}`);
 		assert.match(result.stderr, /graph --format must be one of: mermaid, dot, ascii/);
 		assert.equal(result.stdout, "");
+	}
+});
+
+test("graph help takes precedence over missing option values", () => {
+	for (const option of ["--file", "--args-json", "--format"]) {
+		const result = runCli(["graph", option, "--help"]);
+		assert.equal(result.status, 0);
+		assert.equal(result.stderr, "");
+		assert.match(result.stdout, /--format\s+Output format/);
 	}
 });

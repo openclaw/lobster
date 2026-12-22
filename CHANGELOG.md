@@ -22,6 +22,8 @@ All notable changes to Lobster will be documented in this file.
 
 - Name the workflow file in load errors, so a YAML syntax or validation failure in a nested `workflow:` file points at that file instead of only a line number. Thanks @KrasimirKralev.
 
+- Reject missing or blank `--file` values in `run` and `graph` before executing or rendering a workflow, including repeated flags. Keep graph help available with incomplete options. Thanks @KrasimirKralev. #253
+
 ## 2026.12.2-beta.1 - 2026-12-06
 
 **Highlights:** Refresh the beta channel with the current fixed pnpm toolchain and preview input-derived OpenClaw agent session keys.
