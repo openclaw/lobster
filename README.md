@@ -18,7 +18,7 @@ node bin/lobster.js "exec --json --shell 'echo [1,2,3]' | map --wrap n | where '
 
 The CLI uses compiled files in `dist/`. Rebuild after changing source files. The examples below use `lobster` for an installed CLI. In a checkout, use `node bin/lobster.js` instead.
 
-Use `lobster run --mode tool` for a single JSON response. The default mode is `human`. Invalid modes and invalid workflow paths exit with code 2, and so does a `--file` flag without a path. A separate value that starts with `--` is read as the next flag, so pass such a file as `--file=--report.lobster` or `--file ./--report.lobster`. Pass paths with spaces via `--file`. Lobster treats a single positional argument without whitespace as a workflow path if it contains a path separator or ends in `.lobster`, `.yaml`, `.yml` or `.json`.
+Use `lobster run --mode tool` for a single JSON response. The default mode is `human`. Invalid modes and invalid workflow paths exit with code 2. Every `--file` needs a nonblank path, even if repeated. A separate value that starts with `--` is read as the next flag, so pass such a file as `--file=--report.lobster` or `--file ./--report.lobster`. Pass paths with spaces via `--file`. Lobster treats a single positional argument without whitespace as a workflow path if it contains a path separator or ends in `.lobster`, `.yaml`, `.yml` or `.json`.
 
 ## Process output limits
 

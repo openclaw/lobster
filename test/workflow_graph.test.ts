@@ -124,6 +124,9 @@ test("cli graph rejects a --file flag without a workflow path", async (t) => {
 	for (const fileArgs of [
 		["--file"],
 		["--file="],
+		["--file", "   "],
+		["--file=  "],
+		["--file", "   ", "--file", filePath],
 		["--file", filePath, "--file"],
 		["--file=", filePath],
 		["--file", "--format", "dot", filePath],
@@ -152,5 +155,14 @@ test("cli graph rejects unsupported formats and empty --format values", async (t
 		assert.equal(result.status, 2, `args=${JSON.stringify(formatArgs)} stdout=${result.stdout}`);
 		assert.match(result.stderr, /graph --format must be one of: mermaid, dot, ascii/);
 		assert.equal(result.stdout, "");
+	}
+});
+
+test("graph help takes precedence over missing option values", () => {
+	for (const option of ["--file", "--args-json", "--format"]) {
+		const result = runCli(["graph", option, "--help"]);
+		assert.equal(result.status, 0);
+		assert.equal(result.stderr, "");
+		assert.match(result.stdout, /--format\s+Output format/);
 	}
 });

@@ -121,12 +121,12 @@ function createCliCancellation() {
 }
 
 async function handleGraph({ argv }) {
-	const parsed = parseCliArgs(argv, "graph");
-	if (parsed.help) {
+	if (argv.includes("--help") || argv.includes("-h")) {
 		process.stdout.write(graphHelpText());
 		return;
 	}
 
+	const parsed = parseCliArgs(argv, "graph");
 	if (!parsed.filePath || parsed.fileValueMissing) {
 		process.stderr.write("graph requires a workflow file path (use --file <path>)\n");
 		process.exitCode = 2;
@@ -347,24 +347,21 @@ function parseCliArgs(argv: string[], command: "run" | "graph") {
 	let filePath: string | null = null;
 	let argsJson: string | null = null;
 	let dryRun = false;
-	let help = false;
 	let fileValueMissing = false;
 
 	for (let i = 0; i < argv.length; i++) {
 		const tok = argv[i];
 		if (tok === "--file") {
 			const value = argv[i + 1];
-			if (value && !value.startsWith("--")) filePath = argv[++i];
+			if (value?.trim() && !value.startsWith("--")) filePath = argv[++i];
 			else fileValueMissing = true;
 		} else if (tok.startsWith("--file=")) {
 			filePath = tok.slice("--file=".length);
-			if (!filePath) fileValueMissing = true;
+			if (!filePath.trim()) fileValueMissing = true;
 		} else if (tok === "--args-json") {
 			argsJson = argv[++i] ?? "";
 		} else if (tok.startsWith("--args-json=")) {
 			argsJson = tok.slice("--args-json=".length);
-		} else if (command === "graph" && (tok === "-h" || tok === "--help")) {
-			help = true;
 		} else if (command === "graph" && tok === "--format") {
 			format = argv[++i] ?? "";
 		} else if (command === "graph" && tok.startsWith("--format=")) {
@@ -381,7 +378,7 @@ function parseCliArgs(argv: string[], command: "run" | "graph") {
 		}
 	}
 	if (command === "graph" && !filePath && rest.length) filePath = rest[0];
-	return { mode, format, filePath, fileValueMissing, argsJson, dryRun, help, rest };
+	return { mode, format, filePath, fileValueMissing, argsJson, dryRun, rest };
 }
 
 async function resolveRunTarget(parsed: {
