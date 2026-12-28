@@ -4,6 +4,7 @@ All notable changes to Lobster will be documented in this file.
 
 ## Unreleased
 
+- Skip copying array input for replay once a pipeline stage can no longer pause for input.
 - Reject missing and blank pipeline targets, filters, resume selectors and explicit dry-run values before dispatch. Gmail commands now reject unsupported account overrides.
 - Print help without invoking a gateway in both standalone invoke commands and quoted command help. Keep tool-mode help in a JSON envelope.
 

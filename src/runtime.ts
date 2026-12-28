@@ -108,17 +108,21 @@ export async function runPipeline({
 			await markExecutionStarted();
 		}
 
-		const inputTracker = createInputTracker(stream);
 		const stageResume = idx === 0 ? requestInputResume : undefined;
 		let commandActive = true;
 		let inactiveReason: string | undefined;
 		let commandOutputStarted = false;
+		const isOutputStarted = () => pipelineOutputStarted || commandOutputStarted;
+		// A lazy stage can lose the ability to suspend before it reads the next input.
+		const inputTracker = createInputTracker(
+			stream,
+			() => requestInputEnabled && commandActive && !isOutputStarted(),
+		);
 		let stageFinished = false;
 		async function finishStage({ assertResume = true, suppressCloseErrors = false } = {}) {
 			if (stageFinished) return;
 			stageFinished = true;
 			commandActive = false;
-			inputTracker.disableReplay();
 			await inputTracker.close({ suppressErrors: suppressCloseErrors });
 			if (assertResume) assertRequestInputResumeConsumed(stageResume);
 		}
@@ -140,7 +144,7 @@ export async function runPipeline({
 						inputTracker,
 						isCommandActive: () => commandActive,
 						getInactiveReason: () => inactiveReason,
-						isOutputStarted: () => pipelineOutputStarted || commandOutputStarted,
+						isOutputStarted,
 						resume: stageResume,
 						onResumedInput:
 							command.meta?.resumeSafeAfterInput === true

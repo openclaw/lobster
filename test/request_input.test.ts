@@ -523,6 +523,45 @@ test("ctx.requestInput closes early-consumed input only once", async () => {
 	assert.equal(closeCount, 1);
 });
 
+test("ctx.requestInput snapshots array items only while a lazy stage can suspend", async () => {
+	for (const mode of ["disabled", "downstream", "stdout", "terminal"]) {
+		const inspected = new Set<number>();
+		const items = [0, 1, 2].map((id) => ({
+			id,
+			get payload() {
+				inspected.add(id);
+				return id;
+			},
+		}));
+		const pass = {
+			async run({ input, ctx }: any) {
+				if (mode === "stdout") ctx.stdout.write("started");
+				return { output: input };
+			},
+		};
+		const stage = { name: "pass", args: {}, raw: "pass" };
+		const result = await runPipeline({
+			pipeline: mode === "downstream" ? [stage, stage] : [stage],
+			registry: registry({ pass }),
+			stdin: process.stdin,
+			stdout: { write: () => true },
+			stderr: process.stderr,
+			env: {},
+			mode: "tool",
+			input: items,
+			requestInputEnabled: mode !== "disabled",
+		});
+
+		assert.deepEqual(
+			result.items.map((item) => item.id),
+			[0, 1, 2],
+			mode,
+		);
+		// A terminal stage can still suspend until it yields the first item.
+		assert.deepEqual([...inspected], mode === "terminal" ? [0] : [], mode);
+	}
+});
+
 test("ctx.requestInput snapshots array replay input before command mutation", async () => {
 	const choose = {
 		name: "choose",
