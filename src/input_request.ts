@@ -70,13 +70,15 @@ export class RequestInputResumeError extends Error {
 	}
 }
 
-export function createInputTracker(input: AsyncIterable<unknown> | Iterable<unknown>) {
+export function createInputTracker(
+	input: AsyncIterable<unknown> | Iterable<unknown>,
+	canReplay: () => boolean,
+) {
 	const knownItems = Array.isArray(input) ? input : null;
 	let iterator: AsyncIterator<unknown> | null = null;
 	let completed = false;
 	let closed = false;
-	let replayEnabled = true;
-	let replaySnapshotItems: unknown[] = [];
+	const replaySnapshotItems: unknown[] = [];
 	let replaySnapshotIndex = 0;
 	let replaySnapshotError: Error | null = null;
 	let replaySnapshotBytes = 0;
@@ -93,7 +95,7 @@ export function createInputTracker(input: AsyncIterable<unknown> | Iterable<unkn
 						completed = true;
 						return;
 					}
-					if (knownItems) {
+					if (knownItems && canReplay()) {
 						snapshotKnownItemsThrough(yieldedIndex);
 						yieldedIndex += 1;
 					}
@@ -111,7 +113,7 @@ export function createInputTracker(input: AsyncIterable<unknown> | Iterable<unkn
 	return {
 		iterable,
 		getReplayItems(hasSuspendedState: boolean) {
-			if (!replayEnabled) {
+			if (!canReplay()) {
 				throw new Error("requestInput replay is no longer available after command output");
 			}
 			if (!knownItems) {
@@ -121,9 +123,6 @@ export function createInputTracker(input: AsyncIterable<unknown> | Iterable<unkn
 			snapshotKnownItemsThrough(knownItems.length - 1);
 			if (replaySnapshotError) throw replaySnapshotError;
 			return snapshotArray(replaySnapshotItems, "requestInput replay input");
-		},
-		disableReplay() {
-			replayEnabled = false;
 		},
 		async close(options: { suppressErrors?: boolean } = {}) {
 			await closeTrackedIterator({ suppressErrors: options.suppressErrors === true });
