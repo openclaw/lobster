@@ -166,7 +166,8 @@ export async function runPipeline({
 			result = await command.run({
 				input: inputTracker.iterable,
 				args: stage.args,
-				execArgs: stage.execArgs,
+				// A host's own exec, or its wrapper around this one, keeps control of args.
+				...(command === execCommand && { execArgs: stage.execArgs }),
 				ctx: stageCtx,
 			});
 		} catch (err) {
@@ -286,8 +287,8 @@ function dryRunPipeline({
 /** Only built-in exec reads execArgs, so a replacement handler is shown its own arguments. */
 function previewArgs(command: unknown, stage: any) {
 	if (command !== execCommand || !stage.execArgs) return stage.args;
-	const { "": _delimiter, ...args } = stage.execArgs;
-	return args;
+	const { "": direct, ...args } = stage.execArgs;
+	return direct === true ? { ...args, _: ["--", ...args._] } : args;
 }
 
 function formatStageArgs(args: Record<string, unknown>) {

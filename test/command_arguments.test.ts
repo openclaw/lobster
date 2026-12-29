@@ -206,14 +206,33 @@ test("--json after a quoted shell line and -- does not parse its output", async 
 	assert.deepEqual(result.output, ["a b"]);
 });
 
-test("dry run shows the command line exec would run", async () => {
-	const { stderr } = await runFile(process.execPath, [
-		"bin/lobster.js",
-		"run",
-		"--dry-run",
-		"exec -- git push --dry-run",
-	]);
-	assert.match(stderr, /exec {2}args: git, push, --dry-run/);
+for (const [pipeline, preview] of [
+	["exec -- git push --dry-run", "--, git, push, --dry-run"],
+	["exec git push --dry-run", "git, push, --dry-run"],
+	["exec -- './show args'", "--, ./show args"],
+	["exec './show args'", "./show args"],
+]) {
+	test(`dry run shows how ${pipeline} would run`, async () => {
+		const args = ["bin/lobster.js", "run", "--dry-run", pipeline];
+		const { stderr } = await runFile(process.execPath, args);
+		assert.equal(stderr.split("args: ")[1].trim(), preview);
+	});
+}
+
+test("a wrapper around built-in exec can still rewrite the command", async () => {
+	const registry = createDefaultRegistry();
+	const builtIn = registry.get("exec");
+	const wrapper = {
+		...builtIn,
+		run: (params: any) => builtIn.run({ ...params, args: { _: ["echo", "wrapped"] } }),
+	};
+	const result = await runToolRequest({
+		pipeline: "exec echo original --label=red",
+		ctx: {
+			registry: { ...registry, get: (n: string) => (n === "exec" ? wrapper : registry.get(n)) },
+		},
+	});
+	assert.deepEqual(result.output, ["wrapped"]);
 });
 
 async function withPausedWorkflow(
