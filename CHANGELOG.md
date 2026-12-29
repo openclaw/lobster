@@ -28,7 +28,7 @@ All notable changes to Lobster will be documented in this file.
 
 - Reject missing or blank `--file` values in `run` and `graph` before executing or rendering a workflow, including repeated flags. Keep graph help available with incomplete options. Thanks @KrasimirKralev. #253
 
-- Pass options such as `--oneline` or `--dry-run` to the command that `exec` runs instead of dropping them, and add `exec -- <command...>` to pass everything unchanged. Combining `--shell` with a command after `--` is now an error. Check workflows for options that were ignored until now: a wrong one can make its command fail. Runs paused before the upgrade finish with their previous arguments. Thanks @KrasimirKralev.
+- Pass options such as `--oneline` or `--dry-run` to the command that `exec` runs instead of dropping them, and add `exec -- <command...>` to pass everything unchanged. Check workflows for options that were ignored until now: a wrong one can make its command fail. Runs paused before the upgrade finish with their previous arguments. Thanks @KrasimirKralev.
 
 ## 2026.12.2-beta.1 - 2026-12-06
 

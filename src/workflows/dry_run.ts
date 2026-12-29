@@ -21,32 +21,18 @@ function dryRunStdinNote(stdin: unknown): string | null {
 	return outputRef.test(text) ? annotateOutputRefs(text) : null;
 }
 
-const stepRef = /\$[A-Za-z0-9_-]+\.[A-Za-z0-9_]/;
-
-/** Leaves what a preview can check: a step value can add words, or none, where it is used. */
-function withoutStepRefs({ args, execArgs }: ReturnType<typeof parsePipeline>[number]) {
-	if (!execArgs) return { args };
-	const { _: command, ...options } = execArgs;
-	if (stepRef.test(JSON.stringify(options))) return { args };
-	return { args, execArgs: { ...options, _: command.filter((word) => !stepRef.test(word)) } };
-}
-
 function validatePipeline(
 	text: string,
-	registry: { get: (name: string) => any } | undefined,
+	registry: { get: (name: string) => unknown } | undefined,
 	label: string,
 	unknownCommand = "pipeline references unknown command",
 ) {
 	if (!registry) throw new Error(`${label} requires a command registry for pipeline execution`);
 	let deferred = false;
 	for (const stage of parsePipeline(text)) {
-		if (outputRef.test(stage.name)) {
-			deferred = true;
-			continue;
-		}
-		const command = registry.get(stage.name);
-		if (!command) throw new Error(`${label} ${unknownCommand}: ${stage.name}`);
-		command.resolveArgs?.(withoutStepRefs(stage));
+		if (outputRef.test(stage.name)) deferred = true;
+		else if (!registry.get(stage.name))
+			throw new Error(`${label} ${unknownCommand}: ${stage.name}`);
 	}
 	return deferred;
 }

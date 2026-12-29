@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createServer } from "node:http";
-import { access, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -78,6 +78,7 @@ for (const [stage, args, execArgs] of [
 	["tool --_=red", { _: "red" }, { _: ["tool", "--_=red"] }],
 	["'tool one' --_=red", { _: "red" }, { _: ["tool one"] }],
 	["--shell '' tool --a", { _: ["tool"], shell: "", a: true }, { _: ["tool", "--a"], shell: "" }],
+	["--shell a -- b c", { _: ["c"], shell: "a", "": "b" }, { _: ["b"], shell: "a", "": true }],
 	["--shell '' -- tool", { _: [], shell: "", "": "tool" }, { _: ["tool"], "": true, shell: "" }],
 	["'tool one' -- --json", { _: ["tool one"], "": true, json: true }, { _: ["tool one"] }],
 	["--shell 'a b' c -- --shell d", { _: ["c"], "": true, shell: "d" }, { _: ["c"], shell: "a b" }],
@@ -180,46 +181,14 @@ for (const [stage, output] of [
 	});
 }
 
-for (const mode of [["--mode", "tool"], ["--dry-run"]]) {
-	test(`run ${mode[0]} rejects --shell with a command after -- before any stage starts`, async () => {
-		const dir = await mkdtemp(path.join(tmpdir(), "lobster-exec-conflict-"));
-		const marker = path.join(dir, "started");
-		try {
-			const write = `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "")`;
-			const first = `exec ${JSON.stringify(process.execPath)} -e '${write}'`;
-			const stage = "exec --shell 'echo shell' -- echo direct";
-			const error = await runFile(process.execPath, [
-				"bin/lobster.js",
-				"run",
-				...mode,
-				`${first} | ${stage}`,
-			]).catch((failure) => failure);
-			assert.match(error.stdout + error.stderr, /cannot combine --shell with a command after --/);
-			await assert.rejects(access(marker));
-		} finally {
-			await rm(dir, { recursive: true, force: true });
-		}
-	});
-}
-
-for (const [stage, rejected] of [
-	["exec --shell 'echo shell' -- echo direct", true],
-	["exec --shell 'echo shell' -- echo '$seed.stdout'", true],
-	["exec --shell '' -- echo direct", true],
-	["exec --shell 'echo shell' -- $seed.stdout", false],
-	["exec --shell $seed.stdout -- echo direct", false],
-	["exec --shell 'echo shell' -- $answer.response.command", false],
-] as [string, boolean][]) {
-	test(`workflow dry run ${rejected ? "rejects" : "defers"} ${stage}`, async () => {
-		const steps = [
-			{ id: "seed", command: "echo seed" },
-			{ id: "run", pipeline: stage },
-		];
-		await withPausedWorkflow(steps, async ({ file }) => {
-			const run = runFile(process.execPath, ["bin/lobster.js", "run", "--dry-run", "--file", file]);
-			if (rejected) await assert.rejects(run, /cannot combine --shell with a command after --/);
-			else await run;
-		});
+for (const [pipeline, output] of [
+	["exec --shell 'echo shell' echo direct", "shell"],
+	["exec --shell 'echo shell' -- echo direct", "shell"],
+	["exec --shell '' -- echo direct", "direct"],
+]) {
+	test(`${pipeline} runs only the ${output} form`, async () => {
+		const result = await runToolRequest({ pipeline });
+		assert.deepEqual(result.output, [output]);
 	});
 }
 

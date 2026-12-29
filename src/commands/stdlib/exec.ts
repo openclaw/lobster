@@ -2,14 +2,6 @@ import { drain, streamOf } from "../../streams.js";
 import { runAbortableProcess } from "../../abortable_process.js";
 import { isShellLine } from "../../shell.js";
 
-function resolveArgs({ args, execArgs = undefined }) {
-	const { "": direct, ...resolved } = execArgs ?? {};
-	if (direct === true && resolved.shell !== undefined && resolved._.length) {
-		throw new Error("exec cannot combine --shell with a command after --");
-	}
-	return execArgs ? resolved : args;
-}
-
 export const execCommand = {
 	name: "exec",
 	meta: {
@@ -47,16 +39,16 @@ export const execCommand = {
 			`  - Other options after the command are passed to it unchanged.\n` +
 			`  - --json, --stdin and --shell belong to exec, before or after the command.\n` +
 			`  - After --, they belong to the command too. A -- after the command is passed to it.\n` +
-			`  - exec -- <command...> never uses the system shell and cannot be combined with --shell.\n` +
+			`  - A command after a leading -- does not use the system shell, even if it contains spaces.\n` +
+			`  - On the command line, quote the pipeline: lobster run 'exec -- node --help'\n` +
 			`  - With --json, parses stdout as JSON (single value).\n` +
 			`  - With --stdin, writes pipeline input to stdin.\n` +
 			`  - With --shell (or a single arg containing spaces), runs via the system shell.\n` +
-			`    Put the command's options inside that line; other options after it are ignored.\n`
+			`    Put the command's options inside that line; any other words are ignored, also after --.\n`
 		);
 	},
-	resolveArgs,
 	async run({ input, args: stageArgs, execArgs = undefined, ctx }) {
-		const args = resolveArgs({ args: stageArgs, execArgs });
+		const args = execArgs ?? stageArgs;
 		const cmd = args._ ?? [];
 		const cwd = ctx?.cwd ?? process.cwd();
 

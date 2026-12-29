@@ -130,7 +130,7 @@ function parseExecStage(tokens: string[]): { args: ExecArgs; execArgs?: ExecArgs
 	const options: ExecArgs = parseArgs(own, "exec");
 	const direct = own.at(-1) === "--";
 	// A shell line ignores the words after it.
-	if (!direct && (options.shell || isShellLine(positional._))) command = command.slice(0, 1);
+	if (options.shell || (!direct && isShellLine(positional._))) command = command.slice(0, 1);
 	const execArgs = { ...options, _: command };
 	return isDeepStrictEqual(args, execArgs) ? { args } : { args, execArgs };
 }

@@ -1,3 +1,4 @@
+import { execCommand } from "./commands/stdlib/exec.js";
 import { streamOf } from "./streams.js";
 import { createJsonRenderer } from "./renderers/json.js";
 import type { LlmSpendLedger } from "./core/llm_accounting.js";
@@ -57,11 +58,8 @@ export async function runPipeline({
 	assertInvocationCurrent?: (() => void) | undefined;
 	onUnsafeCommandDispatch?: (() => void) | undefined;
 }) {
-	const resolvedArgs = pipeline.map(
-		(stage) => registry.get(stage.name)?.resolveArgs?.(stage) ?? stage.args,
-	);
 	if (dryRun) {
-		return dryRunPipeline({ pipeline, resolvedArgs, registry, stderr });
+		return dryRunPipeline({ pipeline, registry, stderr });
 	}
 
 	let stream = input ?? [];
@@ -167,7 +165,7 @@ export async function runPipeline({
 			if (command.meta?.resumeSafeBeforeInput !== true) onUnsafeCommandDispatch?.();
 			result = await command.run({
 				input: inputTracker.iterable,
-				args: resolvedArgs[idx],
+				args: stage.args,
 				execArgs: stage.execArgs,
 				ctx: stageCtx,
 			});
@@ -250,12 +248,10 @@ export async function runPipeline({
 
 function dryRunPipeline({
 	pipeline,
-	resolvedArgs,
 	registry,
 	stderr,
 }: {
 	pipeline: any[];
-	resolvedArgs: any[];
 	registry: any;
 	stderr: any;
 }) {
@@ -268,7 +264,7 @@ function dryRunPipeline({
 		if (!command) {
 			throw new Error(`Unknown command: ${stage.name}`);
 		}
-		const args = resolvedArgs[idx];
+		const args = previewArgs(command, stage);
 		const formattedArgs = args ? formatStageArgs(args) : "";
 		const argsStr = formattedArgs ? `  args: ${formattedArgs}` : "";
 		lines.push(`  ${idx + 1}. ${stage.name}${argsStr}`);
@@ -285,6 +281,13 @@ function dryRunPipeline({
 		haltedAt: null,
 		executionStarted: false,
 	};
+}
+
+/** Only built-in exec reads execArgs, so a replacement handler is shown its own arguments. */
+function previewArgs(command: unknown, stage: any) {
+	if (command !== execCommand || !stage.execArgs) return stage.args;
+	const { "": _delimiter, ...args } = stage.execArgs;
+	return args;
 }
 
 function formatStageArgs(args: Record<string, unknown>) {
