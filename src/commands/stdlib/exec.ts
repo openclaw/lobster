@@ -34,6 +34,8 @@ export const execCommand = {
 			`  exec --json <command...>\n` +
 			`  exec --shell "<command line>"\n\n` +
 			`Notes:\n` +
+			`  - Other options after the command are passed to it unchanged.\n` +
+			`  - --json, --stdin and --shell always belong to exec; use --shell to pass them to the command.\n` +
 			`  - With --json, parses stdout as JSON (single value).\n` +
 			`  - With --stdin, writes pipeline input to stdin.\n` +
 			`  - With --shell (or a single arg containing spaces), runs via the system shell.\n`

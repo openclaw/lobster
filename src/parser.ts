@@ -87,6 +87,8 @@ const scopedOptions = new Map<string, readonly string[]>([
 	["llm_task.invoke", llmOptions],
 ]);
 
+const execOptions = ["json", "shell", "stdin"];
+
 function parseArgs(tokens: string[], command: string) {
 	const args = { _: [] as string[] };
 	const scoped = scopedOptions.get(command);
@@ -113,20 +115,23 @@ function parseArgs(tokens: string[], command: string) {
 
 		if (tok.startsWith("--")) {
 			const eq = tok.indexOf("=");
+			const name = tok.slice(2, eq === -1 ? undefined : eq);
+			// After the executable, an option exec does not define belongs to that command.
+			if (command === "exec" && args._.length > 0 && !execOptions.includes(name)) {
+				args._.push(tok);
+				continue;
+			}
 			if (eq !== -1) {
-				const key = tok.slice(2, eq);
-				const value = tok.slice(eq + 1);
-				assign(key, value);
+				assign(name, tok.slice(eq + 1));
 				continue;
 			}
 
-			const key = tok.slice(2);
 			const next = tokens[i + 1];
-			if ((command === "exec" && key === "json") || next === undefined || next.startsWith("--")) {
-				assign(key, true);
+			if ((command === "exec" && name === "json") || next === undefined || next.startsWith("--")) {
+				assign(name, true);
 				continue;
 			}
-			assign(key, next);
+			assign(name, next);
 			i++;
 			continue;
 		}
