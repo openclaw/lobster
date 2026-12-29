@@ -93,19 +93,19 @@ const execOptions = ["json", "shell", "stdin"];
 type ExecArgs = { _: string[]; shell?: string | true };
 
 /**
- * Reads an exec stage the way built-in exec runs it, with everything that belongs to the command in
- * execArgs._. args stays what it always was: replacement exec handlers and saved runs read it.
+ * Reads an exec stage the way built-in exec runs it: its own options, and the command in execArgs._.
+ * A -- before the command is kept as the option "", as in args. args stays what it always was,
+ * because replacement exec handlers and saved runs read it.
  */
 function parseExecStage(tokens: string[]): { args: ExecArgs; execArgs?: ExecArgs } {
 	const own: string[] = [];
-	const command: string[] = [];
-	let direct = false;
+	let command: string[] = [];
 	for (let i = 0; i < tokens.length; i++) {
 		const tok = tokens[i];
 		if (tok === "--") {
-			direct = command.length === 0;
-			// Before the command it only ends exec's options; after it, the command gets it too.
-			command.push(...tokens.slice(direct ? i + 1 : i));
+			// Everything after it belongs to the command, which also gets a -- that follows its name.
+			if (command.length === 0) own.push(tok);
+			command.push(...tokens.slice(command.length === 0 ? i + 1 : i));
 			break;
 		}
 		const name = /^--([^=]*)/.exec(tok)?.[1];
@@ -127,16 +127,11 @@ function parseExecStage(tokens: string[]): { args: ExecArgs; execArgs?: ExecArgs
 	} catch {
 		// A word after --_ has always crashed that parser, so no saved run or handler expects a result.
 	}
-	const { shell, ...options } = parseArgs(own, "exec") as ExecArgs;
-	if (!direct && (shell || isShellLine(positional._))) {
-		// Words after a shell line are ignored, so a -- among them only ends exec's options.
-		if (!command.includes("--") && Array.isArray(args._)) return { args };
-		const line = typeof shell === "string" && shell ? shell : command[0];
-		return { args, execArgs: { ...options, shell: line, _: [] } };
-	}
-	const execArgs: ExecArgs = { ...options, _: command };
-	// An empty --shell has never stopped exec from running the command that follows it.
-	if (direct && shell !== undefined) execArgs.shell = shell;
+	const options: ExecArgs = parseArgs(own, "exec");
+	const direct = own.at(-1) === "--";
+	// A shell line ignores the words after it.
+	if (!direct && (options.shell || isShellLine(positional._))) command = command.slice(0, 1);
+	const execArgs = { ...options, _: command };
 	return isDeepStrictEqual(args, execArgs) ? { args } : { args, execArgs };
 }
 

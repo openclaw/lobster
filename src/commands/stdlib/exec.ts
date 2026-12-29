@@ -3,10 +3,11 @@ import { runAbortableProcess } from "../../abortable_process.js";
 import { isShellLine } from "../../shell.js";
 
 function resolveArgs({ args, execArgs = undefined }) {
-	if (execArgs?.shell !== undefined && execArgs._.length) {
+	const { "": direct, ...resolved } = execArgs ?? {};
+	if (direct === true && resolved.shell !== undefined && resolved._.length) {
 		throw new Error("exec cannot combine --shell with a command after --");
 	}
-	return execArgs ?? args;
+	return execArgs ? resolved : args;
 }
 
 export const execCommand = {
@@ -60,7 +61,7 @@ export const execCommand = {
 		const cwd = ctx?.cwd ?? process.cwd();
 
 		const shellLine = typeof args.shell === "string" ? args.shell : null;
-		const useShell = Boolean(args.shell) || (!execArgs && isShellLine(cmd));
+		const useShell = Boolean(args.shell) || (execArgs?.[""] !== true && isShellLine(cmd));
 		const stdinMode = typeof args.stdin === "string" ? String(args.stdin).toLowerCase() : null;
 
 		if (!cmd.length && !shellLine) throw new Error("exec requires a command");

@@ -58,25 +58,29 @@ for (const [stage, args, execArgs] of [
 		{ _: ["tool"], "": true, shell: "b" },
 		{ _: ["tool", "--", "--shell", "b"] },
 	],
-	["-- --json tool", { _: ["tool"], "": true, json: true }, { _: ["--json", "tool"] }],
-	["-- 'my tool' --a", { _: [], "": "my tool", a: true }, { _: ["my tool", "--a"] }],
+	["-- --json tool", { _: ["tool"], "": true, json: true }, { _: ["--json", "tool"], "": true }],
+	["-- 'my tool' --a", { _: [], "": "my tool", a: true }, { _: ["my tool", "--a"], "": true }],
 	[
 		"--json -- tool --json b",
 		{ _: ["b"], "": "tool", json: true },
-		{ _: ["tool", "--json", "b"], json: true },
+		{ _: ["tool", "--json", "b"], "": true, json: true },
 	],
 	["cat --stdin json", { _: ["cat"], stdin: "json" }],
 	["cat --stdin=jsonl -", { _: ["cat", "-"], stdin: "jsonl" }],
 	["--shell 'tool --a'", { _: [], shell: "tool --a" }],
-	["--shell 'tool --a' b --c", { _: ["b"], shell: "tool --a", c: true }],
+	[
+		"--shell 'tool --a' b --c",
+		{ _: ["b"], shell: "tool --a", c: true },
+		{ _: ["b"], shell: "tool --a" },
+	],
 	["--unknown value tool", { _: ["tool"], unknown: "value" }],
-	["'tool one' --a", { _: ["tool one"], a: true }],
+	["'tool one' --a", { _: ["tool one"], a: true }, { _: ["tool one"] }],
 	["tool --_=red", { _: "red" }, { _: ["tool", "--_=red"] }],
-	["'tool one' --_=red", { _: "red" }, { _: [], shell: "tool one" }],
-	["--shell '' tool --a", { _: ["tool"], shell: "", a: true }, { _: ["tool", "--a"] }],
-	["--shell '' -- tool", { _: [], shell: "", "": "tool" }, { _: ["tool"], shell: "" }],
-	["'tool one' -- --json", { _: ["tool one"], "": true, json: true }, { _: [], shell: "tool one" }],
-	["--shell 'a b' c -- --shell d", { _: ["c"], "": true, shell: "d" }, { _: [], shell: "a b" }],
+	["'tool one' --_=red", { _: "red" }, { _: ["tool one"] }],
+	["--shell '' tool --a", { _: ["tool"], shell: "", a: true }, { _: ["tool", "--a"], shell: "" }],
+	["--shell '' -- tool", { _: [], shell: "", "": "tool" }, { _: ["tool"], "": true, shell: "" }],
+	["'tool one' -- --json", { _: ["tool one"], "": true, json: true }, { _: ["tool one"] }],
+	["--shell 'a b' c -- --shell d", { _: ["c"], "": true, shell: "d" }, { _: ["c"], shell: "a b" }],
 ] as [string, object, object?][]) {
 	test(`exec ${stage} separates its own options from the command's`, () => {
 		const [parsed] = parsePipeline(`exec ${stage}`);
@@ -204,6 +208,7 @@ for (const [stage, rejected] of [
 	["exec --shell '' -- echo direct", true],
 	["exec --shell 'echo shell' -- $seed.stdout", false],
 	["exec --shell $seed.stdout -- echo direct", false],
+	["exec --shell 'echo shell' -- $answer.response.command", false],
 ] as [string, boolean][]) {
 	test(`workflow dry run ${rejected ? "rejects" : "defers"} ${stage}`, async () => {
 		const steps = [
@@ -217,6 +222,12 @@ for (const [stage, rejected] of [
 		});
 	});
 }
+
+test("an empty --shell still wins over a quoted shell line before --", async () => {
+	const result = await runToolRequest({ pipeline: "exec --shell '' 'echo ready' -- extra" });
+	assert.equal(result.ok, true, JSON.stringify(result));
+	assert.deepEqual(result.output, []);
+});
 
 test("--json after a quoted shell line and -- does not parse its output", async () => {
 	const result = await runToolRequest({ pipeline: "exec 'echo a b' -- --json" });
