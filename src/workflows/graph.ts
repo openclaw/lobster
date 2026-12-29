@@ -69,7 +69,14 @@ function extractStepRefs(value: unknown, refs = new Set<string>()) {
 
 function truncate(value: string, max = 80) {
 	if (value.length <= max) return value;
-	return `${value.slice(0, max - 1)}…`;
+	const end = max - 1;
+	const splitsSurrogatePair =
+		end > 0 &&
+		value.charCodeAt(end - 1) >= 0xd800 &&
+		value.charCodeAt(end - 1) <= 0xdbff &&
+		value.charCodeAt(end) >= 0xdc00 &&
+		value.charCodeAt(end) <= 0xdfff;
+	return `${value.slice(0, end - (splitsSurrogatePair ? 1 : 0))}…`;
 }
 
 function collectGraph(workflow: WorkflowFile, args: Record<string, unknown>) {
