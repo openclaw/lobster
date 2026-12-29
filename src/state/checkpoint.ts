@@ -204,7 +204,9 @@ export function isStoredPipeline(pipeline: unknown): boolean {
 				stage.args &&
 				typeof stage.args === "object" &&
 				!Array.isArray(stage.args) &&
-				typeof stage.raw === "string",
+				typeof stage.raw === "string" &&
+				(stage.argv === undefined ||
+					(Array.isArray(stage.argv) && stage.argv.every((arg) => typeof arg === "string"))),
 		)
 	);
 }

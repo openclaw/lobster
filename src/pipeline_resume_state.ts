@@ -4,7 +4,7 @@ import { compileCached } from "./validation.js";
 import { validateCommandInputState, type CommandInputState } from "./input_request.js";
 
 export type PipelineResumeState = {
-	pipeline: Array<{ name: string; args: Record<string, unknown>; raw: string }>;
+	pipeline: Array<{ name: string; args: Record<string, unknown>; raw: string; argv?: string[] }>;
 	resumeAtIndex: number;
 	items: unknown[];
 	haltType?: "approval_request" | "input_request";

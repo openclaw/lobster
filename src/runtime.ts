@@ -162,7 +162,12 @@ export async function runPipeline({
 		try {
 			assertInvocationCurrent?.();
 			if (command.meta?.resumeSafeBeforeInput !== true) onUnsafeCommandDispatch?.();
-			result = await command.run({ input: inputTracker.iterable, args: stage.args, ctx: stageCtx });
+			result = await command.run({
+				input: inputTracker.iterable,
+				args: stage.args,
+				argv: stage.argv,
+				ctx: stageCtx,
+			});
 		} catch (err) {
 			await finishStage({ assertResume: false, suppressCloseErrors: true });
 			if (haltForInputRequest(err)) break;
