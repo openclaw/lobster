@@ -120,14 +120,23 @@ function parseExecStage(tokens: string[]): { args: ExecArgs; execArgs?: ExecArgs
 			i++;
 		}
 	}
-	const args = parseArgs(tokens, "exec", true);
-	const execArgs: ExecArgs = { ...parseArgs(own, "exec"), _: command };
-	if (!direct && (execArgs.shell || isShellLine(args._))) {
-		// Words after a shell line are ignored, so a -- among them only ends exec's options.
-		if (!command.includes("--")) return { args };
-		const shell = typeof execArgs.shell === "string" ? execArgs.shell : command[0];
-		return { args, execArgs: { ...execArgs, shell, _: [] } };
+	const positional = parseArgs(tokens, "exec", true);
+	let args = positional;
+	try {
+		args = parseArgs(tokens, "exec");
+	} catch {
+		// A word after --_ has always crashed that parser, so no saved run or handler expects a result.
 	}
+	const { shell, ...options } = parseArgs(own, "exec") as ExecArgs;
+	if (!direct && (shell || isShellLine(positional._))) {
+		// Words after a shell line are ignored, so a -- among them only ends exec's options.
+		if (!command.includes("--") && Array.isArray(args._)) return { args };
+		const line = typeof shell === "string" && shell ? shell : command[0];
+		return { args, execArgs: { ...options, shell: line, _: [] } };
+	}
+	const execArgs: ExecArgs = { ...options, _: command };
+	// An empty --shell has never stopped exec from running the command that follows it.
+	if (direct && shell !== undefined) execArgs.shell = shell;
 	return isDeepStrictEqual(args, execArgs) ? { args } : { args, execArgs };
 }
 
@@ -135,7 +144,7 @@ function parseArgs(tokens: string[], command: string, keepPositionals = false) {
 	const args = { _: [] as string[] };
 	const scoped = scopedOptions.get(command);
 	function assign(key: string, value: string | true) {
-		// An option named --_ must not replace the positional arguments.
+		// Saved runs and replacement exec handlers still see --_ replace the positional arguments.
 		if (keepPositionals && key === "_") return;
 		// Validate every occurrence before a later flag can overwrite it.
 		if (scoped?.includes(key)) requireOptionValue(command, key, value);

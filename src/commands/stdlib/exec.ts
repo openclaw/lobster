@@ -3,7 +3,7 @@ import { runAbortableProcess } from "../../abortable_process.js";
 import { isShellLine } from "../../shell.js";
 
 function resolveArgs({ args, execArgs = undefined }) {
-	if (execArgs?.shell && execArgs._.length) {
+	if (execArgs?.shell !== undefined && execArgs._.length) {
 		throw new Error("exec cannot combine --shell with a command after --");
 	}
 	return execArgs ?? args;

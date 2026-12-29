@@ -21,6 +21,14 @@ function dryRunStdinNote(stdin: unknown): string | null {
 	return outputRef.test(text) ? annotateOutputRefs(text) : null;
 }
 
+/** Leaves what a preview can check: a step output can add words, or none, where it is used. */
+function withoutOutputRefs({ args, execArgs }: ReturnType<typeof parsePipeline>[number]) {
+	if (!execArgs) return { args };
+	const { _: command, ...options } = execArgs;
+	if (outputRef.test(JSON.stringify(options))) return { args };
+	return { args, execArgs: { ...options, _: command.filter((word) => !outputRef.test(word)) } };
+}
+
 function validatePipeline(
 	text: string,
 	registry: { get: (name: string) => any } | undefined,
@@ -36,7 +44,7 @@ function validatePipeline(
 		}
 		const command = registry.get(stage.name);
 		if (!command) throw new Error(`${label} ${unknownCommand}: ${stage.name}`);
-		if (!outputRef.test(stage.raw)) command.resolveArgs?.(stage);
+		command.resolveArgs?.(withoutOutputRefs(stage));
 	}
 	return deferred;
 }

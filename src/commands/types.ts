@@ -21,7 +21,11 @@ export type LobsterCommand = {
 	name: string;
 	help: () => string;
 	run: (params: any) => Promise<any>;
-	/** Returns the arguments to run or preview, or throws before any stage starts. */
+	/**
+	 * Optional. Returns the arguments that run receives and a dry run prints, or throws when they
+	 * conflict. It is called for every stage before the first one starts, so it must not have side
+	 * effects. Commands without it get the parsed arguments.
+	 */
 	resolveArgs?: (stage: {
 		args: Record<string, unknown>;
 		execArgs?: Record<string, unknown>;

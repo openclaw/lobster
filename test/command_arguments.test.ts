@@ -71,6 +71,10 @@ for (const [stage, args, execArgs] of [
 	["--shell 'tool --a' b --c", { _: ["b"], shell: "tool --a", c: true }],
 	["--unknown value tool", { _: ["tool"], unknown: "value" }],
 	["'tool one' --a", { _: ["tool one"], a: true }],
+	["tool --_=red", { _: "red" }, { _: ["tool", "--_=red"] }],
+	["'tool one' --_=red", { _: "red" }, { _: [], shell: "tool one" }],
+	["--shell '' tool --a", { _: ["tool"], shell: "", a: true }, { _: ["tool", "--a"] }],
+	["--shell '' -- tool", { _: [], shell: "", "": "tool" }, { _: ["tool"], shell: "" }],
 	["'tool one' -- --json", { _: ["tool one"], "": true, json: true }, { _: [], shell: "tool one" }],
 	["--shell 'a b' c -- --shell d", { _: ["c"], "": true, shell: "d" }, { _: [], shell: "a b" }],
 ] as [string, object, object?][]) {
@@ -92,9 +96,14 @@ test("a replacement exec handler still receives and previews named options", asy
 	};
 	const registry = { get: (name: string) => (name === "exec" ? exec : undefined), list: () => [] };
 	const pipeline = "exec job --profile=qa";
-	const result = await runToolRequest({ pipeline, ctx: { registry } });
-	assert.equal(result.ok, true, JSON.stringify(result));
-	assert.deepEqual(received, { _: ["job"], profile: "qa" });
+	for (const [text, args] of [
+		[pipeline, { _: ["job"], profile: "qa" }],
+		["exec job --_=qa", { _: "qa" }],
+	] as const) {
+		const result = await runToolRequest({ pipeline: text, ctx: { registry } });
+		assert.equal(result.ok, true, JSON.stringify(result));
+		assert.deepEqual(received, args);
+	}
 
 	let preview = "";
 	const stderr = { write: (text: string) => (preview += text) };
@@ -189,13 +198,25 @@ for (const mode of [["--mode", "tool"], ["--dry-run"]]) {
 	});
 }
 
-test("workflow dry run rejects --shell with a command after --", async () => {
-	const steps = [{ id: "run", pipeline: "exec --shell 'echo shell' -- echo direct" }];
-	await withPausedWorkflow(steps, async ({ file }) => {
-		const run = runFile(process.execPath, ["bin/lobster.js", "run", "--dry-run", "--file", file]);
-		await assert.rejects(run, /cannot combine --shell with a command after --/);
+for (const [stage, rejected] of [
+	["exec --shell 'echo shell' -- echo direct", true],
+	["exec --shell 'echo shell' -- echo '$seed.stdout'", true],
+	["exec --shell '' -- echo direct", true],
+	["exec --shell 'echo shell' -- $seed.stdout", false],
+	["exec --shell $seed.stdout -- echo direct", false],
+] as [string, boolean][]) {
+	test(`workflow dry run ${rejected ? "rejects" : "defers"} ${stage}`, async () => {
+		const steps = [
+			{ id: "seed", command: "echo seed" },
+			{ id: "run", pipeline: stage },
+		];
+		await withPausedWorkflow(steps, async ({ file }) => {
+			const run = runFile(process.execPath, ["bin/lobster.js", "run", "--dry-run", "--file", file]);
+			if (rejected) await assert.rejects(run, /cannot combine --shell with a command after --/);
+			else await run;
+		});
 	});
-});
+}
 
 test("--json after a quoted shell line and -- does not parse its output", async () => {
 	const result = await runToolRequest({ pipeline: "exec 'echo a b' -- --json" });
