@@ -1,5 +1,6 @@
 import { requireOptionValue } from "./commands/stdlib/option_value.js";
 import { tokenizeCommand } from "./command_tokens.js";
+import { isShellLine } from "./shell.js";
 
 function splitPipes(input) {
 	const parts = [];
@@ -89,7 +90,7 @@ const scopedOptions = new Map<string, readonly string[]>([
 
 const execOptions = ["json", "shell", "stdin"];
 
-function parseArgs(tokens: string[], command: string) {
+function parseArgs(tokens: string[], command: string, passExecOptions: boolean) {
 	const args = { _: [] as string[] };
 	const scoped = scopedOptions.get(command);
 	function assign(key: string, value: string | true) {
@@ -117,7 +118,13 @@ function parseArgs(tokens: string[], command: string) {
 			const eq = tok.indexOf("=");
 			const name = tok.slice(2, eq === -1 ? undefined : eq);
 			// After the executable, an option exec does not define belongs to that command.
-			if (command === "exec" && args._.length > 0 && !execOptions.includes(name)) {
+			if (
+				passExecOptions &&
+				command === "exec" &&
+				args._.length > 0 &&
+				!isShellLine(args._) &&
+				!execOptions.includes(name)
+			) {
 				args._.push(tok);
 				continue;
 			}
@@ -143,6 +150,15 @@ function parseArgs(tokens: string[], command: string) {
 }
 
 export function parsePipeline(input) {
+	return parseStages(input, true);
+}
+
+/** Parses as releases up to 2026.12.1 did, to recognize their saved input checkpoints. */
+export function parsePipelineWithoutExecOptions(input: string) {
+	return parseStages(input, false);
+}
+
+function parseStages(input: string, passExecOptions: boolean) {
 	const stages = splitPipes(input);
 	if (stages.length === 0) throw new Error("Empty pipeline");
 
@@ -150,7 +166,7 @@ export function parsePipeline(input) {
 		const tokens = tokenizeCommand(stage);
 		if (tokens.length === 0) throw new Error("Empty command stage");
 		const name = tokens[0];
-		const args = parseArgs(tokens.slice(1), name);
+		const args = parseArgs(tokens.slice(1), name, passExecOptions);
 		return { name, args, raw: stage };
 	});
 }

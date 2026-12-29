@@ -23,7 +23,7 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { PassThrough } from "node:stream";
 
-import { parsePipeline } from "../parser.js";
+import { parsePipeline, parsePipelineWithoutExecOptions } from "../parser.js";
 import { runPipeline } from "../runtime.js";
 import { decodeToken } from "../token.js";
 import { completeCheckpoint, isStoredPipeline, publishCheckpoint } from "../state/checkpoint.js";
@@ -1904,10 +1904,14 @@ async function runPipelineStep({
 	try {
 		const currentPipeline = parsePipeline(pipelineText);
 		if (resume) {
-			if (!isDeepStrictEqual(currentPipeline, resume.pipelineInput.pipeline)) {
+			const saved = resume.pipelineInput.pipeline;
+			if (
+				!isDeepStrictEqual(currentPipeline, saved) &&
+				!isDeepStrictEqual(parsePipelineWithoutExecOptions(pipelineText), saved)
+			) {
 				throw new RequestInputResumeError("workflow pipeline changed since input request");
 			}
-			pipeline = resume.pipelineInput.pipeline;
+			pipeline = saved;
 		} else {
 			pipeline = currentPipeline;
 		}

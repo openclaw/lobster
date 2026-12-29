@@ -1,3 +1,8 @@
+/** `exec` runs a single argument containing spaces as a shell line. */
+export function isShellLine(command: readonly string[]) {
+	return command.length === 1 && /\s/.test(command[0]);
+}
+
 export function resolveInlineShellCommand({
 	command,
 	env,

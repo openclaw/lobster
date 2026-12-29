@@ -1,5 +1,6 @@
 import { drain, streamOf } from "../../streams.js";
 import { runAbortableProcess } from "../../abortable_process.js";
+import { isShellLine } from "../../shell.js";
 
 export const execCommand = {
 	name: "exec",
@@ -38,7 +39,8 @@ export const execCommand = {
 			`  - --json, --stdin and --shell always belong to exec; use --shell to pass them to the command.\n` +
 			`  - With --json, parses stdout as JSON (single value).\n` +
 			`  - With --stdin, writes pipeline input to stdin.\n` +
-			`  - With --shell (or a single arg containing spaces), runs via the system shell.\n`
+			`  - With --shell (or a single arg containing spaces), runs via the system shell.\n` +
+			`    Put the command's options inside that line; other options after it are ignored.\n`
 		);
 	},
 	async run({ input, args, ctx }) {
@@ -46,7 +48,7 @@ export const execCommand = {
 		const cwd = ctx?.cwd ?? process.cwd();
 
 		const shellLine = typeof args.shell === "string" ? args.shell : null;
-		const useShell = Boolean(args.shell) || (cmd.length === 1 && /\s/.test(cmd[0]));
+		const useShell = Boolean(args.shell) || isShellLine(cmd);
 		const stdinMode = typeof args.stdin === "string" ? String(args.stdin).toLowerCase() : null;
 
 		if (!cmd.length && !shellLine) throw new Error("exec requires a command");

@@ -7,7 +7,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { parsePipeline } from "../src/parser.js";
+import { decodeResumeToken } from "../src/resume.js";
 import { Lobster, exec } from "../src/sdk/index.js";
+import { readStateJsonWithLock, writeStateJson } from "../src/state/store.js";
 
 const runFile = promisify(execFile);
 const argvScript = "console.log(JSON.stringify(process.argv.slice(1)))";
@@ -42,6 +44,8 @@ for (const { stage, argv, options = {} } of [
 	{ stage: "cat --stdin=jsonl -", argv: ["cat", "-"], options: { stdin: "jsonl" } },
 	{ stage: "--shell 'tool --all'", argv: [], options: { shell: "tool --all" } },
 	{ stage: "--unknown value tool", argv: ["tool"], options: { unknown: "value" } },
+	{ stage: "'tool one' --all", argv: ["tool one"], options: { all: true } },
+	{ stage: "'my tool' one --all", argv: ["my tool", "one", "--all"] },
 ]) {
 	test(`exec ${stage} keeps command options apart from its own`, () => {
 		assert.deepEqual(parsePipeline(`exec ${stage}`)[0].args, { _: argv, ...options });
@@ -85,6 +89,58 @@ test("workflow pipeline steps pass command options to a child process", async ()
 		await rm(dir, { recursive: true, force: true });
 	}
 });
+
+test("built CLI runs a quoted shell line that has an option after it", async () => {
+	const { stdout } = await runFile(process.execPath, [
+		"bin/lobster.js",
+		"run",
+		"--mode",
+		"tool",
+		"exec 'echo a b' --extra",
+	]);
+	assert.deepEqual(JSON.parse(stdout).output, ["a b"]);
+});
+
+for (const edited of [false, true]) {
+	test(`resume ${edited ? "rejects an edited" : "accepts an unchanged"} pipeline paused before exec passed options`, async () => {
+		const dir = await mkdtemp(path.join(tmpdir(), "lobster-exec-resume-"));
+		const env = { ...process.env, LOBSTER_STATE_DIR: path.join(dir, "state") };
+		const file = path.join(dir, "paused.lobster");
+		const save = (word: string) =>
+			writeFile(
+				file,
+				JSON.stringify({
+					name: "paused",
+					steps: [{ id: "run", pipeline: `ask | exec echo ${word} --extra` }],
+				}),
+			);
+		try {
+			await save("ready");
+			const lobster = async (...args: string[]) => {
+				const child = await runFile(process.execPath, ["bin/lobster.js", ...args], { env }).catch(
+					(error) => error,
+				);
+				return JSON.parse(child.stdout);
+			};
+			const paused = await lobster("run", "--mode", "tool", "--file", file);
+			const token = paused.requiresInput.resumeToken;
+
+			// Lobster 2026.12.1 saved the ignored option as an exec argument.
+			const key = decodeResumeToken(token).stateKey;
+			const state = (await readStateJsonWithLock({ env, key })) as any;
+			state.pipelineInput.pipeline[1].args = { _: ["echo", "ready"], extra: true };
+			await writeStateJson({ env, key, value: state });
+			if (edited) await save("edited");
+
+			const response = JSON.stringify({ decision: "approve" });
+			const resumed = await lobster("resume", "--token", token, "--response-json", response);
+			if (edited) assert.match(resumed.error.message, /pipeline changed since input request/);
+			else assert.deepEqual(resumed.output, ["ready"]);
+		} finally {
+			await rm(dir, { recursive: true, force: true });
+		}
+	});
+}
 
 test("built CLI passes explicit empty arguments to a child process", async () => {
 	const { stdout } = await runFile(process.execPath, [
