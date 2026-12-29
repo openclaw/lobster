@@ -5,13 +5,16 @@ import { createServer } from "node:http";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { PassThrough } from "node:stream";
 import { promisify } from "node:util";
+import { createDefaultRegistry } from "../src/commands/registry.js";
 import { runToolRequest } from "../src/core/tool_runtime.js";
 import { parsePipeline } from "../src/parser.js";
 import { decodeResumeToken } from "../src/resume.js";
 import { runPipeline } from "../src/runtime.js";
 import { Lobster, exec } from "../src/sdk/index.js";
 import { readStateJsonWithLock, writeStateJson } from "../src/state/store.js";
+import { runWorkflowFile } from "../src/workflows/file.js";
 
 const runFile = promisify(execFile);
 const argvScript = "console.log(JSON.stringify(process.argv.slice(1)))";
@@ -220,6 +223,7 @@ async function withPausedWorkflow(
 		save: (steps: Record<string, unknown>[]) => Promise<void>;
 		makeOld: (token: string, execArgs?: object) => Promise<any>;
 		file: string;
+		env: NodeJS.ProcessEnv;
 	}) => Promise<void>,
 ) {
 	const dir = await mkdtemp(path.join(tmpdir(), "lobster-exec-resume-"));
@@ -247,7 +251,7 @@ async function withPausedWorkflow(
 	};
 	try {
 		await save(steps);
-		await run({ lobster, save, makeOld, file });
+		await run({ lobster, save, makeOld, file, env });
 	} finally {
 		await rm(dir, { recursive: true, force: true });
 	}
@@ -269,6 +273,34 @@ for (const edited of [false, true]) {
 		});
 	});
 }
+
+test("a dry run of a resumed workflow reads exec as the run that was paused did", async () => {
+	const gate = { id: "gate", command: "echo gate", approval: "required" };
+	const steps = [gate, { id: "run", pipeline: "exec echo --_=legacy ready" }];
+	for (const old of [false, true]) {
+		await withPausedWorkflow(steps, async ({ lobster, makeOld, file, env }) => {
+			const paused = await lobster("run", "--mode", "tool", "--file", file);
+			const token = paused.requiresApproval.resumeToken;
+			if (old) await makeOld(token);
+			const preview = runWorkflowFile({
+				filePath: file,
+				resume: decodeResumeToken(token) as any,
+				approved: true,
+				ctx: {
+					stdin: process.stdin,
+					stdout: new PassThrough(),
+					stderr: new PassThrough(),
+					env,
+					mode: "tool",
+					dryRun: true,
+					registry: createDefaultRegistry(),
+				},
+			});
+			if (old) await assert.rejects(preview, /push is not a function/);
+			else await preview;
+		});
+	}
+});
 
 test("resume accepts a pipeline whose --_ option an older release saved", async () => {
 	const steps = [{ id: "run", pipeline: "ask | exec --shell 'echo ready' --_=legacy" }];

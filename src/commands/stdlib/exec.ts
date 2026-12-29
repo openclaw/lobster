@@ -44,7 +44,8 @@ export const execCommand = {
 			`  - With --json, parses stdout as JSON (single value).\n` +
 			`  - With --stdin, writes pipeline input to stdin.\n` +
 			`  - With --shell (or a single arg containing spaces), runs via the system shell.\n` +
-			`    Put the command's options inside that line; any other words are ignored, also after --.\n`
+			`    Put the command's options inside that line; any other words are ignored, also after --.\n` +
+			`  - An empty --shell value does not count: the command after it runs instead.\n`
 		);
 	},
 	async run({ input, args: stageArgs, execArgs = undefined, ctx }) {
