@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { requireOptionValue } from "./commands/stdlib/option_value.js";
 import { tokenizeCommand } from "./command_tokens.js";
 import { isShellLine } from "./shell.js";
@@ -89,36 +90,47 @@ const scopedOptions = new Map<string, readonly string[]>([
 ]);
 
 const execOptions = ["json", "shell", "stdin"];
+type ExecArgs = { _: string[]; shell?: string | true };
 
 /**
- * Adds the command line exec should run when args alone would lose part of it. args keeps its
- * shape, because replacement exec handlers and saved runs read it too.
+ * Reads an exec stage the way built-in exec runs it, with everything that belongs to the command in
+ * execArgs._. args stays what it always was: replacement exec handlers and saved runs read it.
  */
-function parseExecStage(tokens: string[]): { args: { _: string[] }; argv?: string[] } {
-	const argv: string[] = [];
+function parseExecStage(tokens: string[]): { args: ExecArgs; execArgs?: ExecArgs } {
+	const own: string[] = [];
+	const command: string[] = [];
+	let direct = false;
 	for (let i = 0; i < tokens.length; i++) {
 		const tok = tokens[i];
+		if (tok === "--") {
+			direct = command.length === 0;
+			// Before the command it only ends exec's options; after it, the command gets it too.
+			command.push(...tokens.slice(direct ? i + 1 : i));
+			break;
+		}
 		const name = /^--([^=]*)/.exec(tok)?.[1];
-		if (name === undefined || (argv.length > 0 && !execOptions.includes(name))) {
-			argv.push(tok);
+		if (name === undefined || (command.length > 0 && !execOptions.includes(name))) {
+			command.push(tok);
 			continue;
 		}
-		if (tok === "--") {
-			const direct = tokens.slice(i + 1);
-			return { args: { ...parseArgs(tokens.slice(0, i), "exec"), _: direct }, argv: direct };
-		}
+		own.push(tok);
 		const next = tokens[i + 1];
-		if (!tok.includes("=") && name !== "json" && next !== undefined && !next.startsWith("--")) i++;
+		if (!tok.includes("=") && name !== "json" && next !== undefined && !next.startsWith("--")) {
+			own.push(next);
+			i++;
+		}
 	}
 	const args = parseArgs(tokens, "exec");
-	return isShellLine(args._) || argv.length === args._.length ? { args } : { args, argv };
+	const execArgs: ExecArgs = { ...parseArgs(own, "exec"), _: command };
+	if (!direct && (execArgs.shell || isShellLine(args._))) return { args };
+	return isDeepStrictEqual(args, execArgs) ? { args } : { args, execArgs };
 }
 
 function parseArgs(tokens: string[], command: string) {
 	const args = { _: [] as string[] };
 	const scoped = scopedOptions.get(command);
 	function assign(key: string, value: string | true) {
-		// A child option named --_ must not replace exec's positional arguments.
+		// A command's option named --_ must not replace exec's positional arguments.
 		if (command === "exec" && key === "_") return;
 		// Validate every occurrence before a later flag can overwrite it.
 		if (scoped?.includes(key)) requireOptionValue(command, key, value);
@@ -175,7 +187,8 @@ export function parsePipeline(input) {
 		if (tokens.length === 0) throw new Error("Empty command stage");
 		const name = tokens[0];
 		const rest = tokens.slice(1);
-		const parsed = name === "exec" ? parseExecStage(rest) : { args: parseArgs(rest, name) };
+		const parsed: { args: ExecArgs; execArgs?: ExecArgs } =
+			name === "exec" ? parseExecStage(rest) : { args: parseArgs(rest, name) };
 		return { name, ...parsed, raw: stage };
 	});
 }

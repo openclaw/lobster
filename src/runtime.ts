@@ -165,7 +165,7 @@ export async function runPipeline({
 			result = await command.run({
 				input: inputTracker.iterable,
 				args: stage.args,
-				argv: stage.argv,
+				execArgs: stage.execArgs,
 				ctx: stageCtx,
 			});
 		} catch (err) {
@@ -263,7 +263,8 @@ function dryRunPipeline({
 		if (!command) {
 			throw new Error(`Unknown command: ${stage.name}`);
 		}
-		const formattedArgs = stage.args ? formatStageArgs(stage.args) : "";
+		const args = stage.execArgs ?? stage.args;
+		const formattedArgs = args ? formatStageArgs(args) : "";
 		const argsStr = formattedArgs ? `  args: ${formattedArgs}` : "";
 		lines.push(`  ${idx + 1}. ${stage.name}${argsStr}`);
 	}

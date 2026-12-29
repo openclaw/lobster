@@ -32,31 +32,49 @@ test("pipeline parsing preserves an empty quoted option value", () => {
 	assert.deepEqual(args._, ["tail"]);
 });
 
-for (const [stage, argv, options = {}] of [
-	["git push --dry-run", ["git", "push", "--dry-run"], { "dry-run": true }],
-	["git log --oneline -1", ["git", "log", "--oneline", "-1"], { oneline: "-1" }],
-	["git log --format=%h main", ["git", "log", "--format=%h", "main"], { format: "%h" }],
-	["tool --name '' tail", ["tool", "--name", "", "tail"], { name: "" }],
-	["tool --tag a --tag b", ["tool", "--tag", "a", "--tag", "b"], { tag: "b" }],
-	["git checkout -- file", ["git", "checkout", "--", "file"], { "": "file" }],
-	["tool --_=red item", ["tool", "--_=red", "item"]],
-	["--json tool --all", ["tool", "--all"], { json: true, all: true }],
-	["tool --all --json", ["tool", "--all"], { json: true, all: true }],
-	["'my tool' --tag=a one", ["my tool", "--tag=a", "one"], { tag: "a" }],
-	["-- gh pr list --json number", ["gh", "pr", "list", "--json", "number"]],
-	["--json -- 'my tool' --tag a", ["my tool", "--tag", "a"], { json: true }],
-	["cat --stdin json", undefined, { stdin: "json" }],
-	["cat --stdin=jsonl -", undefined, { stdin: "jsonl" }],
-	["--shell 'tool --all'", undefined, { shell: "tool --all" }],
-	["--unknown value tool", undefined, { unknown: "value" }],
-	["'tool one' --all", undefined, { all: true }],
-] as [string, string[]?, object?][]) {
+for (const [stage, args, execArgs] of [
+	[
+		"git push --dry-run",
+		{ _: ["git", "push"], "dry-run": true },
+		{ _: ["git", "push", "--dry-run"] },
+	],
+	[
+		"git log --n -1 b",
+		{ _: ["git", "log", "b"], n: "-1" },
+		{ _: ["git", "log", "--n", "-1", "b"] },
+	],
+	["git log --f=%h b", { _: ["git", "log", "b"], f: "%h" }, { _: ["git", "log", "--f=%h", "b"] }],
+	["tool --name '' b", { _: ["tool", "b"], name: "" }, { _: ["tool", "--name", "", "b"] }],
+	["tool --t a --t b", { _: ["tool"], t: "b" }, { _: ["tool", "--t", "a", "--t", "b"] }],
+	["tool --_=red b", { _: ["tool", "b"] }, { _: ["tool", "--_=red", "b"] }],
+	["tool --a --json", { _: ["tool"], a: true, json: true }, { _: ["tool", "--a"], json: true }],
+	["--json tool --a", { _: ["tool"], a: true, json: true }, { _: ["tool", "--a"], json: true }],
+	["'my tool' --a=b c", { _: ["my tool", "c"], a: "b" }, { _: ["my tool", "--a=b", "c"] }],
+	["tool -- b", { _: ["tool"], "": "b" }, { _: ["tool", "--", "b"] }],
+	["tool -- --json", { _: ["tool"], "": true, json: true }, { _: ["tool", "--", "--json"] }],
+	[
+		"tool -- --shell b",
+		{ _: ["tool"], "": true, shell: "b" },
+		{ _: ["tool", "--", "--shell", "b"] },
+	],
+	["-- --json tool", { _: ["tool"], "": true, json: true }, { _: ["--json", "tool"] }],
+	["-- 'my tool' --a", { _: [], "": "my tool", a: true }, { _: ["my tool", "--a"] }],
+	[
+		"--json -- tool --json b",
+		{ _: ["b"], "": "tool", json: true },
+		{ _: ["tool", "--json", "b"], json: true },
+	],
+	["cat --stdin json", { _: ["cat"], stdin: "json" }],
+	["cat --stdin=jsonl -", { _: ["cat", "-"], stdin: "jsonl" }],
+	["--shell 'tool --a'", { _: [], shell: "tool --a" }],
+	["--shell 'tool --a' b --c", { _: ["b"], shell: "tool --a", c: true }],
+	["--unknown value tool", { _: ["tool"], unknown: "value" }],
+	["'tool one' --a", { _: ["tool one"], a: true }],
+] as [string, object, object?][]) {
 	test(`exec ${stage} separates its own options from the command's`, () => {
 		const [parsed] = parsePipeline(`exec ${stage}`);
-		assert.deepEqual(parsed.argv, argv);
-		const { _, ...named } = parsed.args;
-		assert.ok(Array.isArray(_));
-		assert.deepEqual(named, options);
+		assert.deepEqual(parsed.args, args);
+		assert.deepEqual(parsed.execArgs, execArgs);
 	});
 }
 
@@ -127,12 +145,44 @@ test("built CLI runs a quoted shell line that has an option after it", async () 
 	assert.deepEqual(JSON.parse(stdout).output, ["a b"]);
 });
 
+for (const [stage, output] of [
+	[`-- ${optionCommand} --json`, [...optionArgv, "--json"]],
+	[`${optionCommand} --json`, [...optionArgv, "--json"]],
+] as [string, string[]][]) {
+	test(`built CLI passes --json after ${stage.startsWith("--") ? "a leading" : "the command's own"} -- to a child process`, async () => {
+		const { stdout } = await runFile(process.execPath, [
+			"bin/lobster.js",
+			"run",
+			"--mode",
+			"tool",
+			`exec ${stage}`,
+		]);
+		assert.deepEqual(JSON.parse(stdout).output, [JSON.stringify(output)]);
+	});
+}
+
+test("exec rejects --shell together with a command after --", async () => {
+	const result = await runToolRequest({ pipeline: "exec --shell 'echo shell' -- echo direct" });
+	assert.equal(result.ok, false);
+	assert.match(result.error?.message ?? "", /cannot combine --shell with a command after --/);
+});
+
+test("dry run shows the command line exec would run", async () => {
+	const { stderr } = await runFile(process.execPath, [
+		"bin/lobster.js",
+		"run",
+		"--dry-run",
+		"exec -- git push --dry-run",
+	]);
+	assert.match(stderr, /exec {2}args: git, push, --dry-run/);
+});
+
 async function withPausedWorkflow(
 	steps: Record<string, unknown>[],
 	run: (tools: {
 		lobster: (...args: string[]) => Promise<any>;
 		save: (steps: Record<string, unknown>[]) => Promise<void>;
-		makeOld: (token: string) => Promise<void>;
+		makeOld: (token: string) => Promise<any>;
 		file: string;
 	}) => Promise<void>,
 ) {
@@ -152,8 +202,10 @@ async function withPausedWorkflow(
 		const key = decodeResumeToken(token).stateKey;
 		const state = (await readStateJsonWithLock({ env, key })) as any;
 		delete state.passExecOptions;
-		for (const stage of state.pipeline ?? state.pipelineInput?.pipeline ?? []) delete stage.argv;
+		for (const stage of state.pipeline ?? state.pipelineInput?.pipeline ?? [])
+			delete stage.execArgs;
 		await writeStateJson({ env, key, value: state });
+		return state;
 	};
 	try {
 		await save(steps);
@@ -179,6 +231,31 @@ for (const edited of [false, true]) {
 		});
 	});
 }
+
+test("steps started by an older release keep their arguments after a leading --", async () => {
+	const stage = "exec -- --json echo '[1,2]'";
+	const response = JSON.stringify({ decision: "approve" });
+	await withPausedWorkflow(
+		[{ id: "run", pipeline: `ask | ${stage}` }],
+		async ({ lobster, makeOld, file }) => {
+			const paused = await lobster("run", "--mode", "tool", "--file", file);
+			const token = paused.requiresInput.resumeToken;
+			// What 2026.12.1 saved for this stage.
+			const saved = (await makeOld(token)).pipelineInput.pipeline[1];
+			assert.deepEqual(saved.args, { "": true, json: true, _: ["echo", "[1,2]"] });
+			const done = await lobster("resume", "--token", token, "--response-json", response);
+			assert.deepEqual(done.output, [1, 2]);
+		},
+	);
+	const gate = { id: "gate", command: "echo gate", approval: "required" };
+	await withPausedWorkflow([gate, { id: "run", pipeline: stage }], async (tools) => {
+		const paused = await tools.lobster("run", "--mode", "tool", "--file", tools.file);
+		const token = paused.requiresApproval.resumeToken;
+		await tools.makeOld(token);
+		const done = await tools.lobster("resume", "--token", token, "--approve", "yes");
+		assert.deepEqual(done.output, [1, 2]);
+	});
+});
 
 for (const old of [false, true]) {
 	test(`a paused pipeline ${old ? "from an older release keeps its arguments" : "passes command options on resume"}`, async () => {

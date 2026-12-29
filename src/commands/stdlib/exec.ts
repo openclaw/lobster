@@ -38,22 +38,27 @@ export const execCommand = {
 			`Notes:\n` +
 			`  - Other options after the command are passed to it unchanged.\n` +
 			`  - --json, --stdin and --shell belong to exec, before or after the command.\n` +
-			`  - After --, everything belongs to the command, and it never runs via the system shell.\n` +
+			`  - After --, they belong to the command too. A -- after the command is passed to it.\n` +
+			`  - exec -- <command...> never uses the system shell and cannot be combined with --shell.\n` +
 			`  - With --json, parses stdout as JSON (single value).\n` +
 			`  - With --stdin, writes pipeline input to stdin.\n` +
 			`  - With --shell (or a single arg containing spaces), runs via the system shell.\n` +
 			`    Put the command's options inside that line; other options after it are ignored.\n`
 		);
 	},
-	async run({ input, args, argv = undefined, ctx }) {
-		const cmd = argv ?? args._ ?? [];
+	async run({ input, args: stageArgs, execArgs = undefined, ctx }) {
+		const args = execArgs ?? stageArgs;
+		const cmd = args._ ?? [];
 		const cwd = ctx?.cwd ?? process.cwd();
 
 		const shellLine = typeof args.shell === "string" ? args.shell : null;
-		const useShell = Boolean(args.shell) || (!argv && isShellLine(cmd));
+		const useShell = Boolean(args.shell) || (!execArgs && isShellLine(cmd));
 		const stdinMode = typeof args.stdin === "string" ? String(args.stdin).toLowerCase() : null;
 
 		if (!cmd.length && !shellLine) throw new Error("exec requires a command");
+		if (execArgs?.shell && cmd.length) {
+			throw new Error("exec cannot combine --shell with a command after --");
+		}
 
 		let stdinPayload = null;
 		if (stdinMode) {

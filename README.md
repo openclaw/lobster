@@ -58,7 +58,7 @@ conventional interrupt exit status.
 - `exec --json <command...>`: parse subprocess stdout as JSON before the next stage
 - `exec --stdin raw|json|jsonl`: feed pipeline input into subprocess stdin
 - `exec git log --oneline`: options after the command are passed to it. `--json`, `--stdin` and `--shell` still belong to `exec`, and options after a quoted shell line such as `exec 'git log -1'` are ignored.
-- `exec -- gh pr list --json number`: everything after `--` belongs to the command, including `--json` and a command path that contains spaces.
+- `exec -- gh pr list --json number`: everything after `--` belongs to the command, including `--json` and a command path that contains spaces. It cannot be combined with `--shell`.
 - Explicit quoted empty arguments are retained by both pipeline `exec` and SDK `exec`. Invocation shims preserve argument punctuation without shell expansion.
 - `where`, `pick`, `head`: data shaping
 - `head --n N` stops reading upstream as soon as N items have been yielded; `--n 0` does not read upstream input.
