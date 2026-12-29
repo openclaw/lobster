@@ -23,16 +23,20 @@ function dryRunStdinNote(stdin: unknown): string | null {
 
 function validatePipeline(
 	text: string,
-	registry: { get: (name: string) => unknown } | undefined,
+	registry: { get: (name: string) => any } | undefined,
 	label: string,
 	unknownCommand = "pipeline references unknown command",
 ) {
 	if (!registry) throw new Error(`${label} requires a command registry for pipeline execution`);
 	let deferred = false;
 	for (const stage of parsePipeline(text)) {
-		if (outputRef.test(stage.name)) deferred = true;
-		else if (!registry.get(stage.name))
-			throw new Error(`${label} ${unknownCommand}: ${stage.name}`);
+		if (outputRef.test(stage.name)) {
+			deferred = true;
+			continue;
+		}
+		const command = registry.get(stage.name);
+		if (!command) throw new Error(`${label} ${unknownCommand}: ${stage.name}`);
+		if (!outputRef.test(stage.raw)) command.resolveArgs?.(stage);
 	}
 	return deferred;
 }

@@ -24,6 +24,7 @@ import { isDeepStrictEqual } from "node:util";
 import { PassThrough } from "node:stream";
 
 import { parsePipeline } from "../parser.js";
+import type { PipelineResumeState } from "../pipeline_resume_state.js";
 import { runPipeline } from "../runtime.js";
 import { decodeToken } from "../token.js";
 import { completeCheckpoint, isStoredPipeline, publishCheckpoint } from "../state/checkpoint.js";
@@ -169,7 +170,7 @@ type WorkflowResumeState = {
 };
 
 type WorkflowPipelineInputResumeState = {
-	pipeline: Array<{ name: string; args: Record<string, unknown>; raw: string; argv?: string[] }>;
+	pipeline: PipelineResumeState["pipeline"];
 	resumeAtIndex: number;
 	items: unknown[];
 	commandInput: CommandInputState;
@@ -1910,9 +1911,7 @@ async function runPipelineStep({
 }) {
 	let pipeline;
 	try {
-		const currentPipeline = ctx._dropExecOptions
-			? parsePipeline(pipelineText).map(({ name, args, raw }) => ({ name, args, raw }))
-			: parsePipeline(pipelineText);
+		const currentPipeline = parsePipeline(pipelineText, { legacyExec: ctx._dropExecOptions });
 		if (resume) {
 			if (!isDeepStrictEqual(currentPipeline, resume.pipelineInput.pipeline)) {
 				throw new RequestInputResumeError("workflow pipeline changed since input request");

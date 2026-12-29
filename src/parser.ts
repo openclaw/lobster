@@ -120,18 +120,23 @@ function parseExecStage(tokens: string[]): { args: ExecArgs; execArgs?: ExecArgs
 			i++;
 		}
 	}
-	const args = parseArgs(tokens, "exec");
+	const args = parseArgs(tokens, "exec", true);
 	const execArgs: ExecArgs = { ...parseArgs(own, "exec"), _: command };
-	if (!direct && (execArgs.shell || isShellLine(args._))) return { args };
+	if (!direct && (execArgs.shell || isShellLine(args._))) {
+		// Words after a shell line are ignored, so a -- among them only ends exec's options.
+		if (!command.includes("--")) return { args };
+		const shell = typeof execArgs.shell === "string" ? execArgs.shell : command[0];
+		return { args, execArgs: { ...execArgs, shell, _: [] } };
+	}
 	return isDeepStrictEqual(args, execArgs) ? { args } : { args, execArgs };
 }
 
-function parseArgs(tokens: string[], command: string) {
+function parseArgs(tokens: string[], command: string, keepPositionals = false) {
 	const args = { _: [] as string[] };
 	const scoped = scopedOptions.get(command);
 	function assign(key: string, value: string | true) {
-		// A command's option named --_ must not replace exec's positional arguments.
-		if (command === "exec" && key === "_") return;
+		// An option named --_ must not replace the positional arguments.
+		if (keepPositionals && key === "_") return;
 		// Validate every occurrence before a later flag can overwrite it.
 		if (scoped?.includes(key)) requireOptionValue(command, key, value);
 		if (key === "account" && (command === "gog.gmail.search" || command === "gog.gmail.send")) {
@@ -178,7 +183,8 @@ function parseArgs(tokens: string[], command: string) {
 	return args;
 }
 
-export function parsePipeline(input) {
+/** legacyExec reads exec stages as releases that dropped the command's options did. */
+export function parsePipeline(input, { legacyExec = false } = {}) {
 	const stages = splitPipes(input);
 	if (stages.length === 0) throw new Error("Empty pipeline");
 
@@ -188,7 +194,7 @@ export function parsePipeline(input) {
 		const name = tokens[0];
 		const rest = tokens.slice(1);
 		const parsed: { args: ExecArgs; execArgs?: ExecArgs } =
-			name === "exec" ? parseExecStage(rest) : { args: parseArgs(rest, name) };
+			name === "exec" && !legacyExec ? parseExecStage(rest) : { args: parseArgs(rest, name) };
 		return { name, ...parsed, raw: stage };
 	});
 }

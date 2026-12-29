@@ -2,13 +2,14 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createServer } from "node:http";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { access, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { runToolRequest } from "../src/core/tool_runtime.js";
 import { parsePipeline } from "../src/parser.js";
 import { decodeResumeToken } from "../src/resume.js";
+import { runPipeline } from "../src/runtime.js";
 import { Lobster, exec } from "../src/sdk/index.js";
 import { readStateJsonWithLock, writeStateJson } from "../src/state/store.js";
 
@@ -70,6 +71,8 @@ for (const [stage, args, execArgs] of [
 	["--shell 'tool --a' b --c", { _: ["b"], shell: "tool --a", c: true }],
 	["--unknown value tool", { _: ["tool"], unknown: "value" }],
 	["'tool one' --a", { _: ["tool one"], a: true }],
+	["'tool one' -- --json", { _: ["tool one"], "": true, json: true }, { _: [], shell: "tool one" }],
+	["--shell 'a b' c -- --shell d", { _: ["c"], "": true, shell: "d" }, { _: [], shell: "a b" }],
 ] as [string, object, object?][]) {
 	test(`exec ${stage} separates its own options from the command's`, () => {
 		const [parsed] = parsePipeline(`exec ${stage}`);
@@ -78,7 +81,7 @@ for (const [stage, args, execArgs] of [
 	});
 }
 
-test("a replacement exec handler still receives named options", async () => {
+test("a replacement exec handler still receives and previews named options", async () => {
 	let received: unknown;
 	const exec = {
 		name: "exec",
@@ -88,12 +91,15 @@ test("a replacement exec handler still receives named options", async () => {
 		},
 	};
 	const registry = { get: (name: string) => (name === "exec" ? exec : undefined), list: () => [] };
-	const result = await runToolRequest({
-		pipeline: "exec job --profile=qa",
-		ctx: { registry },
-	});
+	const pipeline = "exec job --profile=qa";
+	const result = await runToolRequest({ pipeline, ctx: { registry } });
 	assert.equal(result.ok, true, JSON.stringify(result));
 	assert.deepEqual(received, { _: ["job"], profile: "qa" });
+
+	let preview = "";
+	const stderr = { write: (text: string) => (preview += text) };
+	await runPipeline({ pipeline: parsePipeline(pipeline), registry, stderr, dryRun: true } as any);
+	assert.match(preview, /exec {2}args: job, profile=qa/);
 });
 
 test("only exec passes options through", () => {
@@ -161,10 +167,39 @@ for (const [stage, output] of [
 	});
 }
 
-test("exec rejects --shell together with a command after --", async () => {
-	const result = await runToolRequest({ pipeline: "exec --shell 'echo shell' -- echo direct" });
-	assert.equal(result.ok, false);
-	assert.match(result.error?.message ?? "", /cannot combine --shell with a command after --/);
+for (const mode of [["--mode", "tool"], ["--dry-run"]]) {
+	test(`run ${mode[0]} rejects --shell with a command after -- before any stage starts`, async () => {
+		const dir = await mkdtemp(path.join(tmpdir(), "lobster-exec-conflict-"));
+		const marker = path.join(dir, "started");
+		try {
+			const write = `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "")`;
+			const first = `exec ${JSON.stringify(process.execPath)} -e '${write}'`;
+			const stage = "exec --shell 'echo shell' -- echo direct";
+			const error = await runFile(process.execPath, [
+				"bin/lobster.js",
+				"run",
+				...mode,
+				`${first} | ${stage}`,
+			]).catch((failure) => failure);
+			assert.match(error.stdout + error.stderr, /cannot combine --shell with a command after --/);
+			await assert.rejects(access(marker));
+		} finally {
+			await rm(dir, { recursive: true, force: true });
+		}
+	});
+}
+
+test("workflow dry run rejects --shell with a command after --", async () => {
+	const steps = [{ id: "run", pipeline: "exec --shell 'echo shell' -- echo direct" }];
+	await withPausedWorkflow(steps, async ({ file }) => {
+		const run = runFile(process.execPath, ["bin/lobster.js", "run", "--dry-run", "--file", file]);
+		await assert.rejects(run, /cannot combine --shell with a command after --/);
+	});
+});
+
+test("--json after a quoted shell line and -- does not parse its output", async () => {
+	const result = await runToolRequest({ pipeline: "exec 'echo a b' -- --json" });
+	assert.deepEqual(result.output, ["a b"]);
 });
 
 test("dry run shows the command line exec would run", async () => {
@@ -182,7 +217,7 @@ async function withPausedWorkflow(
 	run: (tools: {
 		lobster: (...args: string[]) => Promise<any>;
 		save: (steps: Record<string, unknown>[]) => Promise<void>;
-		makeOld: (token: string) => Promise<any>;
+		makeOld: (token: string, execArgs?: object) => Promise<any>;
 		file: string;
 	}) => Promise<void>,
 ) {
@@ -198,12 +233,14 @@ async function withPausedWorkflow(
 		return JSON.parse(child.stdout);
 	};
 	// Lobster 2026.12.1 saved neither the marker nor the command line.
-	const makeOld = async (token: string) => {
+	const makeOld = async (token: string, execArgs?: object) => {
 		const key = decodeResumeToken(token).stateKey;
 		const state = (await readStateJsonWithLock({ env, key })) as any;
 		delete state.passExecOptions;
-		for (const stage of state.pipeline ?? state.pipelineInput?.pipeline ?? [])
+		for (const stage of state.pipeline ?? state.pipelineInput?.pipeline ?? []) {
 			delete stage.execArgs;
+			if (execArgs && stage.name === "exec") stage.args = execArgs;
+		}
 		await writeStateJson({ env, key, value: state });
 		return state;
 	};
@@ -231,6 +268,19 @@ for (const edited of [false, true]) {
 		});
 	});
 }
+
+test("resume accepts a pipeline whose --_ option an older release saved", async () => {
+	const steps = [{ id: "run", pipeline: "ask | exec --shell 'echo ready' --_=legacy" }];
+	await withPausedWorkflow(steps, async ({ lobster, makeOld, file }) => {
+		const paused = await lobster("run", "--mode", "tool", "--file", file);
+		const token = paused.requiresInput.resumeToken;
+		// 2026.12.1 let the option replace the positional arguments.
+		await makeOld(token, { shell: "echo ready", _: "legacy" });
+		const response = JSON.stringify({ decision: "approve" });
+		const done = await lobster("resume", "--token", token, "--response-json", response);
+		assert.deepEqual(done.output, ["ready"]);
+	});
+});
 
 test("steps started by an older release keep their arguments after a leading --", async () => {
 	const stage = "exec -- --json echo '[1,2]'";

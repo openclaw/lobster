@@ -21,5 +21,10 @@ export type LobsterCommand = {
 	name: string;
 	help: () => string;
 	run: (params: any) => Promise<any>;
+	/** Returns the arguments to run or preview, or throws before any stage starts. */
+	resolveArgs?: (stage: {
+		args: Record<string, unknown>;
+		execArgs?: Record<string, unknown>;
+	}) => Record<string, unknown>;
 	meta?: CommandMeta;
 };

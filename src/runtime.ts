@@ -57,8 +57,11 @@ export async function runPipeline({
 	assertInvocationCurrent?: (() => void) | undefined;
 	onUnsafeCommandDispatch?: (() => void) | undefined;
 }) {
+	const resolvedArgs = pipeline.map(
+		(stage) => registry.get(stage.name)?.resolveArgs?.(stage) ?? stage.args,
+	);
 	if (dryRun) {
-		return dryRunPipeline({ pipeline, registry, stderr });
+		return dryRunPipeline({ pipeline, resolvedArgs, registry, stderr });
 	}
 
 	let stream = input ?? [];
@@ -164,7 +167,7 @@ export async function runPipeline({
 			if (command.meta?.resumeSafeBeforeInput !== true) onUnsafeCommandDispatch?.();
 			result = await command.run({
 				input: inputTracker.iterable,
-				args: stage.args,
+				args: resolvedArgs[idx],
 				execArgs: stage.execArgs,
 				ctx: stageCtx,
 			});
@@ -247,10 +250,12 @@ export async function runPipeline({
 
 function dryRunPipeline({
 	pipeline,
+	resolvedArgs,
 	registry,
 	stderr,
 }: {
 	pipeline: any[];
+	resolvedArgs: any[];
 	registry: any;
 	stderr: any;
 }) {
@@ -263,7 +268,7 @@ function dryRunPipeline({
 		if (!command) {
 			throw new Error(`Unknown command: ${stage.name}`);
 		}
-		const args = stage.execArgs ?? stage.args;
+		const args = resolvedArgs[idx];
 		const formattedArgs = args ? formatStageArgs(args) : "";
 		const argsStr = formattedArgs ? `  args: ${formattedArgs}` : "";
 		lines.push(`  ${idx + 1}. ${stage.name}${argsStr}`);

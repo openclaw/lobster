@@ -2,6 +2,13 @@ import { drain, streamOf } from "../../streams.js";
 import { runAbortableProcess } from "../../abortable_process.js";
 import { isShellLine } from "../../shell.js";
 
+function resolveArgs({ args, execArgs = undefined }) {
+	if (execArgs?.shell && execArgs._.length) {
+		throw new Error("exec cannot combine --shell with a command after --");
+	}
+	return execArgs ?? args;
+}
+
 export const execCommand = {
 	name: "exec",
 	meta: {
@@ -46,8 +53,9 @@ export const execCommand = {
 			`    Put the command's options inside that line; other options after it are ignored.\n`
 		);
 	},
+	resolveArgs,
 	async run({ input, args: stageArgs, execArgs = undefined, ctx }) {
-		const args = execArgs ?? stageArgs;
+		const args = resolveArgs({ args: stageArgs, execArgs });
 		const cmd = args._ ?? [];
 		const cwd = ctx?.cwd ?? process.cwd();
 
@@ -56,9 +64,6 @@ export const execCommand = {
 		const stdinMode = typeof args.stdin === "string" ? String(args.stdin).toLowerCase() : null;
 
 		if (!cmd.length && !shellLine) throw new Error("exec requires a command");
-		if (execArgs?.shell && cmd.length) {
-			throw new Error("exec cannot combine --shell with a command after --");
-		}
 
 		let stdinPayload = null;
 		if (stdinMode) {
