@@ -46,6 +46,7 @@ for (const { stage, argv, options = {} } of [
 	{ stage: "--unknown value tool", argv: ["tool"], options: { unknown: "value" } },
 	{ stage: "'tool one' --all", argv: ["tool one"], options: { all: true } },
 	{ stage: "'my tool' one --all", argv: ["my tool", "one", "--all"] },
+	{ stage: "'my tool' --tag=a one", argv: ["my tool", "--tag=a", "one"] },
 ]) {
 	test(`exec ${stage} keeps command options apart from its own`, () => {
 		assert.deepEqual(parsePipeline(`exec ${stage}`)[0].args, { _: argv, ...options });
@@ -101,44 +102,79 @@ test("built CLI runs a quoted shell line that has an option after it", async () 
 	assert.deepEqual(JSON.parse(stdout).output, ["a b"]);
 });
 
+async function withPausedWorkflow(
+	steps: Record<string, unknown>[],
+	run: (tools: {
+		lobster: (...args: string[]) => Promise<any>;
+		save: (steps: Record<string, unknown>[]) => Promise<void>;
+		makeOld: (token: string, edit?: (state: any) => void) => Promise<void>;
+		file: string;
+	}) => Promise<void>,
+) {
+	const dir = await mkdtemp(path.join(tmpdir(), "lobster-exec-resume-"));
+	const env = { ...process.env, LOBSTER_STATE_DIR: path.join(dir, "state") };
+	const file = path.join(dir, "paused.lobster");
+	const save = (next: Record<string, unknown>[]) =>
+		writeFile(file, JSON.stringify({ name: "paused", steps: next }));
+	const lobster = async (...args: string[]) => {
+		const child = await runFile(process.execPath, ["bin/lobster.js", ...args], { env }).catch(
+			(error) => error,
+		);
+		return JSON.parse(child.stdout);
+	};
+	// Lobster 2026.12.1 saved no marker and kept ignored options as exec arguments.
+	const makeOld = async (token: string, edit?: (state: any) => void) => {
+		const key = decodeResumeToken(token).stateKey;
+		const state = (await readStateJsonWithLock({ env, key })) as any;
+		assert.equal(state.passExecOptions, true);
+		delete state.passExecOptions;
+		edit?.(state);
+		await writeStateJson({ env, key, value: state });
+	};
+	try {
+		await save(steps);
+		await run({ lobster, save, makeOld, file });
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+}
+
 for (const edited of [false, true]) {
-	test(`resume ${edited ? "rejects an edited" : "accepts an unchanged"} pipeline paused before exec passed options`, async () => {
-		const dir = await mkdtemp(path.join(tmpdir(), "lobster-exec-resume-"));
-		const env = { ...process.env, LOBSTER_STATE_DIR: path.join(dir, "state") };
-		const file = path.join(dir, "paused.lobster");
-		const save = (word: string) =>
-			writeFile(
-				file,
-				JSON.stringify({
-					name: "paused",
-					steps: [{ id: "run", pipeline: `ask | exec echo ${word} --extra` }],
-				}),
-			);
-		try {
-			await save("ready");
-			const lobster = async (...args: string[]) => {
-				const child = await runFile(process.execPath, ["bin/lobster.js", ...args], { env }).catch(
-					(error) => error,
-				);
-				return JSON.parse(child.stdout);
-			};
+	test(`resume ${edited ? "rejects an edited" : "accepts an unchanged"} pipeline paused by an older release`, async () => {
+		const steps = (word: string) => [{ id: "run", pipeline: `ask | exec echo ${word} --extra` }];
+		await withPausedWorkflow(steps("ready"), async ({ lobster, save, makeOld, file }) => {
 			const paused = await lobster("run", "--mode", "tool", "--file", file);
 			const token = paused.requiresInput.resumeToken;
-
-			// Lobster 2026.12.1 saved the ignored option as an exec argument.
-			const key = decodeResumeToken(token).stateKey;
-			const state = (await readStateJsonWithLock({ env, key })) as any;
-			state.pipelineInput.pipeline[1].args = { _: ["echo", "ready"], extra: true };
-			await writeStateJson({ env, key, value: state });
-			if (edited) await save("edited");
+			await makeOld(token, (state) => {
+				state.pipelineInput.pipeline[1].args = { _: ["echo", "ready"], extra: true };
+			});
+			if (edited) await save(steps("edited"));
 
 			const response = JSON.stringify({ decision: "approve" });
 			const resumed = await lobster("resume", "--token", token, "--response-json", response);
 			if (edited) assert.match(resumed.error.message, /pipeline changed since input request/);
 			else assert.deepEqual(resumed.output, ["ready"]);
-		} finally {
-			await rm(dir, { recursive: true, force: true });
-		}
+		});
+	});
+}
+
+for (const old of [false, true]) {
+	test(`steps after two approvals ${old ? "keep the arguments of an older release" : "pass command options"}`, async () => {
+		const gate = { command: "echo gate", approval: "required" };
+		const steps = [
+			{ id: "first", ...gate },
+			{ id: "second", ...gate },
+			{ id: "run", pipeline: `exec --json ${optionCommand}` },
+		];
+		await withPausedWorkflow(steps, async ({ lobster, makeOld, file }) => {
+			const first = await lobster("run", "--mode", "tool", "--file", file);
+			const token = first.requiresApproval.resumeToken;
+			if (old) await makeOld(token);
+			const second = await lobster("resume", "--token", token, "--approve", "yes");
+			const next = second.requiresApproval.resumeToken;
+			const done = await lobster("resume", "--token", next, "--approve", "yes");
+			assert.deepEqual(done.output, old ? ["tail"] : optionArgv);
+		});
 	});
 }
 

@@ -118,13 +118,7 @@ function parseArgs(tokens: string[], command: string, passExecOptions: boolean) 
 			const eq = tok.indexOf("=");
 			const name = tok.slice(2, eq === -1 ? undefined : eq);
 			// After the executable, an option exec does not define belongs to that command.
-			if (
-				passExecOptions &&
-				command === "exec" &&
-				args._.length > 0 &&
-				!isShellLine(args._) &&
-				!execOptions.includes(name)
-			) {
+			if (passExecOptions && args._.length > 0 && !execOptions.includes(name)) {
 				args._.push(tok);
 				continue;
 			}
@@ -153,7 +147,7 @@ export function parsePipeline(input) {
 	return parseStages(input, true);
 }
 
-/** Parses as releases up to 2026.12.1 did, to recognize their saved input checkpoints. */
+/** Parses as releases up to 2026.12.1 did, to finish the workflow runs they paused. */
 export function parsePipelineWithoutExecOptions(input: string) {
 	return parseStages(input, false);
 }
@@ -166,7 +160,11 @@ function parseStages(input: string, passExecOptions: boolean) {
 		const tokens = tokenizeCommand(stage);
 		if (tokens.length === 0) throw new Error("Empty command stage");
 		const name = tokens[0];
-		const args = parseArgs(tokens.slice(1), name, passExecOptions);
+		let args = parseArgs(tokens.slice(1), name, false);
+		// Only the whole stage shows whether a first argument with spaces is a shell line.
+		if (passExecOptions && name === "exec" && !isShellLine(args._)) {
+			args = parseArgs(tokens.slice(1), name, true);
+		}
 		return { name, args, raw: stage };
 	});
 }
