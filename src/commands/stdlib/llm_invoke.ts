@@ -5,7 +5,6 @@ import path from "node:path";
 import { promises as fsp } from "node:fs";
 import { createHash } from "node:crypto";
 import { Ajv } from "ajv";
-import type { ErrorObject } from "ajv";
 import { validatePayload, validateResponseEnvelope } from "./llm_invoke.validators.cjs";
 
 import {
@@ -18,7 +17,7 @@ import {
 	withFileLock,
 	writeFileAtomic,
 } from "../../state/store.js";
-import { createCompileCached } from "../../validation.js";
+import { createCompileCached, type SchemaValidator } from "../../validation.js";
 import type { LobsterCommand } from "../types.js";
 import { httpResponseLimitFromEnv, readResponseTextCapped } from "../../read_response_text.js";
 
@@ -908,7 +907,7 @@ function pickReusableState(stored: any, cacheKey: string, stateType: string) {
 	return { items: stored.items as NormalizedInvocationItem[] };
 }
 
-function collectAjvErrors(errors: ErrorObject[] | null | undefined) {
+function collectAjvErrors(errors: SchemaValidator["errors"]) {
 	if (!errors?.length) return [];
 	return errors.map((err) => `${err.instancePath || "/"} ${err.message ?? ""}`.trim());
 }

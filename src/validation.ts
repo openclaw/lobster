@@ -1,6 +1,41 @@
-import { Ajv, type AnySchema, type ValidateFunction } from "ajv";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { isPromise } from "node:util/types";
+import { Ajv, type AnySchema, type ErrorObject } from "ajv";
 
 import { stableStringify } from "./state/store.js";
+
+export type SchemaValidator = {
+	(value: unknown): boolean;
+	errors?: Pick<ErrorObject, "instancePath" | "message">[] | null;
+};
+
+type SchemaCompiler = (
+	schema: AnySchema,
+	options: { scope: object; allErrors: boolean; addUsedSchema: boolean },
+) => SchemaValidator;
+
+const compilerScope = new AsyncLocalStorage<SchemaCompiler>();
+
+export function withSchemaCompiler<T>(compiler: SchemaCompiler, callback: () => T): T {
+	if (typeof compiler !== "function") throw new TypeError("Expected a schema compiler");
+	return compilerScope.run(compiler, callback);
+}
+
+function invalidResult(result: unknown, message: string): never {
+	if (isPromise(result)) void result.catch(() => {});
+	throw new TypeError(message);
+}
+
+function synchronousValidator(validate: SchemaValidator): SchemaValidator {
+	if (typeof validate !== "function") invalidResult(validate, "Expected a schema validator");
+	const check: SchemaValidator = (value) => {
+		const valid = validate(value);
+		if (typeof valid !== "boolean") invalidResult(valid, "Schema validators must return a boolean");
+		check.errors = valid ? null : validate.errors;
+		return valid;
+	};
+	return check;
+}
 
 export const sharedAjv = new Ajv({
 	allErrors: false,
@@ -24,13 +59,28 @@ export const sharedAjv = new Ajv({
  * Each Ajv instance gets its own cache because compiled validators are not
  * interchangeable across different Ajv configurations.
  */
-export function createCompileCached(ajv: Ajv): (schema: AnySchema) => ValidateFunction {
-	const cache = new Map<string, ValidateFunction>();
-	return function compileCached(schema: AnySchema): ValidateFunction {
+export function createCompileCached(ajv: Ajv) {
+	const nativeCache = new Map<string, SchemaValidator>();
+	const hostCaches = new WeakMap<SchemaCompiler, Map<string, SchemaValidator>>();
+	const options = Object.freeze({
+		scope: Object.freeze({}),
+		allErrors: ajv.opts.allErrors === true,
+		addUsedSchema: ajv.opts.addUsedSchema !== false,
+	});
+	return function compileCached(schema: AnySchema): SchemaValidator {
+		const compiler = compilerScope.getStore();
+		let cache = nativeCache;
+		if (compiler) {
+			cache = hostCaches.get(compiler);
+			if (!cache) {
+				cache = new Map();
+				hostCaches.set(compiler, cache);
+			}
+		}
 		const key = stableStringify(schema);
 		let validator = cache.get(key);
 		if (!validator) {
-			validator = ajv.compile(schema);
+			validator = compiler ? synchronousValidator(compiler(schema, options)) : ajv.compile(schema);
 			cache.set(key, validator);
 		}
 		return validator;

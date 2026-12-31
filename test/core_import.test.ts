@@ -7,7 +7,8 @@ test("core imports and validates LLM calls without string code generation", asyn
 		const assert: typeof import("node:assert/strict") = (await import("node:assert/strict"))
 			.default;
 		const packageName = "@clawdbot/lobster/core";
-		const { createDefaultRegistry } = await import(packageName);
+		const { createDefaultRegistry, runToolRequest, resumeToolRequest, withSchemaCompiler } =
+			await import(packageName);
 		const registry = createDefaultRegistry();
 		const command = registry.get("llm.invoke");
 		let calls = 0;
@@ -63,6 +64,57 @@ test("core imports and validates LLM calls without string code generation", asyn
 			await run(args);
 			response.result.output.data.answer = "no";
 			await assert.rejects(run(args), /output failed schema validation:.*pattern/);
+		}
+
+		const schema = { const: { answer: "YES" } };
+		const modes: boolean[][] = [];
+		const scopes = new Set<object>();
+		const compile = (input, { scope, allErrors, addUsedSchema }) => {
+			assert.deepEqual(input, schema);
+			modes.push([allErrors, addUsedSchema]);
+			scopes.add(scope);
+			const validate = (value) => {
+				const valid = value?.answer === input.const.answer;
+				validate.errors = valid ? null : [{ instancePath: "/answer", message: "expected YES" }];
+				return valid;
+			};
+			validate.errors = null;
+			return validate;
+		};
+		const outputArgs = { "output-schema": JSON.stringify(schema), "max-validation-retries": 0 };
+		response.result.output.data.answer = "no";
+		await assert.rejects(
+			withSchemaCompiler(compile, () => run(outputArgs)),
+			/output failed schema validation: \/answer expected YES/,
+		);
+		response.result.output.data.answer = "YES";
+		await withSchemaCompiler(compile, () => run(outputArgs));
+
+		const fs = await import("node:fs/promises");
+		const { tmpdir } = await import("node:os");
+		const { join } = await import("node:path");
+		const state = await fs.mkdtemp(join(tmpdir(), "lobster-host-validation-"));
+		try {
+			const ctx = { env: { LOBSTER_STATE_DIR: state } };
+			const pipeline = `ask --schema '${JSON.stringify(schema)}'`;
+			const first = await withSchemaCompiler(compile, () => runToolRequest({ pipeline, ctx }));
+			assert.equal(first.status, "needs_input");
+			const token = first.requiresInput.resumeToken;
+			const resume = (answer: string) =>
+				withSchemaCompiler(compile, () => resumeToolRequest({ token, response: { answer }, ctx }));
+			const rejected = await resume("no");
+			assert.equal(rejected.ok, false);
+			assert.match(rejected.error.message, /schema validation.*expected YES/);
+			const accepted = await resume("YES");
+			assert.equal(accepted.status, "ok");
+			assert.deepEqual(accepted.output, [{ answer: "YES" }]);
+			assert.equal(scopes.size, 2);
+			assert.deepEqual(modes, [
+				[true, true],
+				[false, false],
+			]);
+		} finally {
+			await fs.rm(state, { recursive: true, force: true });
 		}
 	}
 
