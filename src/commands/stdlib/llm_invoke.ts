@@ -297,37 +297,37 @@ async function runLlmInvoke({
 		maxOutputTokens,
 	});
 
-	if (stateKey && !forceRefresh) {
-		const stored = await readReusableLlmState(env, stateKey, ctx.signal);
-		// Reading run state is I/O of unbounded duration; a signal that aborted
-		// during it must not be overtaken by the replay below.
+	const validator = userOutputSchema ? compileCachedLocal(userOutputSchema) : null;
+	const accepts = (items: NormalizedInvocationItem[]) =>
+		!validator ||
+		(items.length > 0 &&
+			items.every((item) => item?.output && validator(item.output.data ?? null)));
+	const replay = (entry: Pick<CacheEntry, "items"> | null, source: "run_state" | "cache") => {
 		throwIfCancelled(signal);
-		const reused = pickReusableState(stored, cacheKey, config.name);
-		if (reused) {
-			const replay: LlmProvenance = { cacheKey, replayed: true };
-			return {
-				output: streamOf(
-					reused.items.map((item) =>
-						markLlmItem({ ...item, source: "run_state", cached: true, replayed: true }, replay),
-					),
+		if (!entry) return null;
+		const valid = accepts(entry.items);
+		throwIfCancelled(signal);
+		if (!valid) return null;
+		const provenance: LlmProvenance = { cacheKey, replayed: true };
+		return {
+			output: streamOf(
+				entry.items.map((item) =>
+					markLlmItem({ ...item, source, cached: true, replayed: true }, provenance),
 				),
-			};
-		}
+			),
+		};
+	};
+
+	if (stateKey && !forceRefresh) {
+		const stored = await readReusableLlmState(env, stateKey, signal);
+		const result = replay(pickReusableState(stored, cacheKey, config.name), "run_state");
+		if (result) return result;
 	}
 
 	if (!disableCache && !forceRefresh) {
-		const cache = await readCacheEntry(env, cacheKey, config.name, ctx.signal);
-		throwIfCancelled(signal);
-		if (cache) {
-			const replay: LlmProvenance = { cacheKey, replayed: true };
-			return {
-				output: streamOf(
-					cache.items.map((item) =>
-						markLlmItem({ ...item, source: "cache", cached: true, replayed: true }, replay),
-					),
-				),
-			};
-		}
+		const cache = await readCacheEntry(env, cacheKey, config.name, signal);
+		const result = replay(cache, "cache");
+		if (result) return result;
 	}
 
 	const payload: Record<string, any> = {
@@ -346,7 +346,6 @@ async function runLlmInvoke({
 		throw new Error(`${config.name} payload invalid: ${ajv.errorsText(validatePayload.errors)}`);
 	}
 
-	const validator = userOutputSchema ? compileCachedLocal(userOutputSchema) : null;
 	let attempt = 0;
 	let lastValidationErrors: string[] = [];
 
@@ -405,7 +404,7 @@ async function runLlmInvoke({
 		for (const item of normalized) markLlmItem(item, live);
 		// Rejected attempts and failed cache writes can still incur provider charges.
 		recordLiveCharge(ctx, cacheKey, normalized[0]);
-		if (!validator || validator(normalized[0].output.data ?? null)) {
+		if (accepts(normalized)) {
 			ctx.signal?.throwIfAborted();
 			await persistOutputs({
 				env,

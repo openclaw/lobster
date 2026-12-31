@@ -44,6 +44,19 @@ export const sharedAjv = new Ajv({
 	addUsedSchema: false,
 });
 
+function memoizeCompiler(compile: (schema: AnySchema) => SchemaValidator) {
+	const cache = new Map<string, SchemaValidator>();
+	return (schema: AnySchema) => {
+		const key = stableStringify(schema);
+		let validator = cache.get(key);
+		if (!validator) {
+			validator = compile(schema);
+			cache.set(key, validator);
+		}
+		return validator;
+	};
+}
+
 /**
  * Build a memoized `compile()` for a given Ajv instance.
  *
@@ -60,30 +73,22 @@ export const sharedAjv = new Ajv({
  * interchangeable across different Ajv configurations.
  */
 export function createCompileCached(ajv: Ajv) {
-	const nativeCache = new Map<string, SchemaValidator>();
-	const hostCaches = new WeakMap<SchemaCompiler, Map<string, SchemaValidator>>();
-	const options = Object.freeze({
-		scope: Object.freeze({}),
-		allErrors: ajv.opts.allErrors === true,
-		addUsedSchema: ajv.opts.addUsedSchema !== false,
-	});
+	const native = memoizeCompiler((schema) => ajv.compile(schema));
+	const hosts = new WeakMap<SchemaCompiler, typeof native>();
 	return function compileCached(schema: AnySchema): SchemaValidator {
 		const compiler = compilerScope.getStore();
-		let cache = nativeCache;
-		if (compiler) {
-			cache = hostCaches.get(compiler);
-			if (!cache) {
-				cache = new Map();
-				hostCaches.set(compiler, cache);
-			}
+		if (!compiler) return native(schema);
+		let compile = hosts.get(compiler);
+		if (!compile) {
+			const options = Object.freeze({
+				scope: Object.freeze({}),
+				allErrors: ajv.opts.allErrors === true,
+				addUsedSchema: ajv.opts.addUsedSchema !== false,
+			});
+			compile = memoizeCompiler((input) => synchronousValidator(compiler(input, options)));
+			hosts.set(compiler, compile);
 		}
-		const key = stableStringify(schema);
-		let validator = cache.get(key);
-		if (!validator) {
-			validator = compiler ? synchronousValidator(compiler(schema, options)) : ajv.compile(schema);
-			cache.set(key, validator);
-		}
-		return validator;
+		return compile(schema);
 	};
 }
 

@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { createDefaultRegistry } from "../src/commands/registry.js";
+import { withSchemaCompiler } from "../src/core/index.js";
 import { keyToPath, stableStringify } from "../src/state/store.js";
 
 function streamOf(items: any[]) {
@@ -20,6 +21,48 @@ async function collect(iterable: AsyncIterable<any>) {
 	const items = [];
 	for await (const item of iterable) items.push(item);
 	return items;
+}
+
+for (const source of ["run_state", "cache"]) {
+	test(`llm.invoke checks ${source} under the current schema compiler before replay`, async (t) => {
+		const dir = await mkdtemp(path.join(tmpdir(), "lobster-replay-"));
+		t.after(() => rm(dir, { recursive: true, force: true }));
+		const registry = createDefaultRegistry();
+		const command = registry.get("llm.invoke");
+		let calls = 0;
+		const ctx = {
+			...baseCtx({ LOBSTER_STATE_DIR: dir, LOBSTER_CACHE_DIR: dir }, registry),
+			llmAdapters: {
+				pi: async () => ({
+					ok: true,
+					result: { output: { data: ++calls === 1 ? "abc" : "123" } },
+				}),
+			},
+		};
+		const args = {
+			_: [],
+			provider: "pi",
+			prompt: "Postal code",
+			"output-schema": '{"type":"string","format":"postal-code"}',
+			"state-key": source === "run_state" ? "test" : "",
+			"disable-cache": source === "run_state",
+		};
+		const run = async (compiler: Parameters<typeof withSchemaCompiler>[0]) => {
+			const result = await withSchemaCompiler(compiler, () =>
+				command.run({ input: streamOf([]), args, ctx } as any),
+			);
+			return (await collect(result.output!))[0];
+		};
+		const digits = () => (value: unknown) => typeof value === "string" && /^\d+$/.test(value);
+		assert.equal((await run(() => () => true)).output.data, "abc");
+		const fresh = await run(digits);
+		assert.equal(fresh.output.data, "123");
+		assert.equal(fresh.source, "pi");
+		const replay = await run(digits);
+		assert.equal(replay.source, source);
+		assert.equal(replay.output.data, "123");
+		assert.equal(calls, 2);
+	});
 }
 
 test("llm.invoke auto-detects OpenClaw provider and normalizes output", async () => {

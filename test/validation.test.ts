@@ -34,10 +34,17 @@ test("compileCached reuses validators for structurally equivalent schemas", () =
 
 test("concurrent compilers and the default Ajv keep separate validator caches", async () => {
 	const compile = createCompileCached(new Ajv());
-	const schema = { type: "string" };
+	const schema = { $id: "urn:example:choice", type: "string" };
 	const native = compile(schema);
-	const left = () => (value: unknown) => value === "left";
-	const right = () => (value: unknown) => value === "right";
+	const registries = new Map<object, Ajv>();
+	const host =
+		(expected: string) =>
+		(input, { scope }) => {
+			if (!registries.has(scope)) registries.set(scope, new Ajv());
+			return registries.get(scope).compile({ ...input, const: expected });
+		};
+	const left = host("left");
+	const right = host("right");
 	const [a, b] = await Promise.all(
 		[left, right].map((compiler) =>
 			withSchemaCompiler(compiler, async () => {
@@ -46,6 +53,8 @@ test("concurrent compilers and the default Ajv keep separate validator caches", 
 			}),
 		),
 	);
+	withSchemaCompiler(left, () => compile({ type: "string", minLength: 1 }));
+	assert.equal(registries.size, 2);
 	assert.equal(a("left"), true);
 	assert.equal(a("right"), false);
 	assert.equal(b("right"), true);
