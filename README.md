@@ -139,10 +139,16 @@ registries. LLM output validation collects all errors and can reuse registered
 schema IDs. Input validation reports the first error and allows repeated IDs.
 Use a separate compiler function for each independent registry or policy.
 
-With a host compiler, Lobster checks saved LLM output against the current
-schema before replay. If neither run state nor the file cache has a valid
-answer, it calls the adapter. Outside the callback's async context, Lobster
-replays matching answers without compiling and uses Ajv for new output.
+For LLM requests with an output schema, a host compiler can resolve the same
+schema reference differently from Ajv. Lobster saves host results separately
+from native results, under `llm-host/` in the state directory and with a
+`host-` prefix on cache keys. It checks host results first, then native
+results, validating each match with the current host compiler before replay.
+Use `--schema-version` to distinguish policies that accept the same values.
+
+Without a host compiler, Lobster replays native results without compiling
+and uses Ajv for new output. Requests without an output schema keep their
+usual storage and replay behavior.
 
 ## Monitor a GitHub pull request
 

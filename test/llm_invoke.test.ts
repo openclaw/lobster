@@ -6,6 +6,7 @@ import { promises as fsp } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { Ajv } from "ajv";
 
 import { createDefaultRegistry } from "../src/commands/registry.js";
 import { withSchemaCompiler } from "../src/core/index.js";
@@ -62,6 +63,61 @@ for (const source of ["run_state", "cache"]) {
 		assert.equal(replay.source, source);
 		assert.equal(replay.output.data, "123");
 		assert.equal(calls, 2);
+	});
+
+	test(`llm.invoke isolates ${source} writes for conflicting $ref definitions`, async (t) => {
+		const dir = await mkdtemp(path.join(tmpdir(), "lobster-registry-"));
+		t.after(() => rm(dir, { recursive: true, force: true }));
+		const registry = createDefaultRegistry();
+		const command = registry.get("llm.invoke");
+		const id = `https://example.test/replay/${source}`;
+		let calls = 0;
+		let data: number | string = 7;
+		const ctx = {
+			...baseCtx({ LOBSTER_STATE_DIR: dir, LOBSTER_CACHE_DIR: dir }, registry),
+			llmAdapters: {
+				pi: async () => {
+					calls++;
+					return { ok: true, result: { output: { data } } };
+				},
+			},
+		};
+		const run = async (schema: object = { $ref: id }) => {
+			const args = {
+				_: [],
+				provider: "pi",
+				prompt: "Code",
+				"output-schema": JSON.stringify(schema),
+				"state-key": source === "run_state" ? "code" : "",
+				"disable-cache": source === "run_state",
+			};
+			const result = await command.run({ input: streamOf([]), args, ctx } as any);
+			return (await collect(result.output!))[0];
+		};
+		await run({ $id: id, type: "integer" });
+		const native = await run();
+		const host = (type: string) => {
+			const ajv = new Ajv().addSchema({ $id: id, type });
+			const compile = (schema) => ajv.compile(schema);
+			return () => withSchemaCompiler(compile, run);
+		};
+		const numberHost = host("integer");
+		const stringHost = host("string");
+		assert.equal((await numberHost()).source, source);
+		data = "7";
+		const fresh = await stringHost();
+		assert.equal(fresh.source, "pi");
+		assert.equal(fresh.output.data, "7");
+		assert.notEqual(fresh.cacheKey, native.cacheKey);
+		const scoped = await stringHost();
+		assert.equal(scoped.source, source);
+		assert.equal(scoped.output.data, "7");
+		for (const replay of [await run(), await numberHost()]) {
+			assert.equal(replay.source, source);
+			assert.equal(replay.output.data, 7);
+			assert.equal(replay.cacheKey, native.cacheKey);
+		}
+		assert.equal(calls, 3);
 	});
 }
 
