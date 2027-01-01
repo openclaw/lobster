@@ -7,10 +7,8 @@ import type { WorkflowStep, WorkflowStepResult, WorkflowRunResult } from "./type
 
 const outputRef = /\$[A-Za-z0-9_-]+\.(stdout|json)/;
 
-function annotateOutputRefs(text: string) {
-	return outputRef.test(text)
-		? `${text}  [contains step output refs — unknown at plan time]`
-		: text;
+function annotateOutputRefs(text: string, hasOutputRefs = outputRef.test(text)) {
+	return hasOutputRefs ? `${text}  [contains step output refs — unknown at plan time]` : text;
 }
 
 function dryRunStdinNote(stdin: unknown): string | null {
@@ -55,15 +53,16 @@ function resolveDryRunTemplate(
 	args: Record<string, unknown>,
 	results: Record<string, WorkflowStepResult>,
 ) {
-	const withArgs = resolveArgsTemplate(input, args);
-	return withArgs.replace(/\$([A-Za-z0-9_-]+)\.(stdout|json|approved)/g, (match, id, field) => {
-		if (field === "approved") {
+	let hasOutputRefs = false;
+	const text = resolveArgsTemplate(input, args, (part) => {
+		hasOutputRefs ||= outputRef.test(part);
+		return part.replace(/\$([A-Za-z0-9_-]+)\.approved/g, (match, id) => {
 			const step = results[id];
 			if (!step) return match;
 			return step.approved === true ? "true" : "false";
-		}
-		return match;
+		});
 	});
+	return { text, annotated: annotateOutputRefs(text, hasOutputRefs) };
 }
 
 export function dryRunWorkflow({
@@ -141,7 +140,7 @@ export function dryRunWorkflow({
 				const subExec = getStepExecution(sub);
 				if (subExec.kind === "shell") {
 					const command = resolveDryRunTemplate(subExec.value, resolvedArgs, loopScopedResults);
-					lines.push(`       ${subIdx + 1}. ${sub.id}  [shell] run: ${command}`);
+					lines.push(`       ${subIdx + 1}. ${sub.id}  [shell] run: ${command.text}`);
 				} else if (subExec.kind === "pipeline") {
 					const pipelineText = resolveDryRunTemplate(
 						subExec.value,
@@ -149,12 +148,12 @@ export function dryRunWorkflow({
 						loopScopedResults,
 					);
 					validatePipeline(
-						pipelineText,
+						pipelineText.text,
 						ctx.registry,
 						`Workflow step ${step.id} for_each sub-step ${sub.id}`,
 						"pipeline: unknown command",
 					);
-					lines.push(`       ${subIdx + 1}. ${sub.id}  [pipeline] pipeline: ${pipelineText}`);
+					lines.push(`       ${subIdx + 1}. ${sub.id}  [pipeline] pipeline: ${pipelineText.text}`);
 				} else {
 					lines.push(`       ${subIdx + 1}. ${sub.id}  [no-op]`);
 				}
@@ -188,11 +187,11 @@ export function dryRunWorkflow({
 				const branchShell = typeof branch.run === "string" ? branch.run : branch.command;
 				if (typeof branch.pipeline === "string" && branch.pipeline.trim()) {
 					const pipelineText = resolveDryRunTemplate(branch.pipeline, resolvedArgs, results);
-					validatePipeline(pipelineText, ctx.registry, `Parallel branch ${branch.id}`);
-					lines.push(`     branch ${branch.id}: [pipeline] ${annotateOutputRefs(pipelineText)}`);
+					validatePipeline(pipelineText.text, ctx.registry, `Parallel branch ${branch.id}`);
+					lines.push(`     branch ${branch.id}: [pipeline] ${pipelineText.annotated}`);
 				} else if (typeof branchShell === "string" && branchShell.trim()) {
 					const command = resolveDryRunTemplate(branchShell, resolvedArgs, results);
-					lines.push(`     branch ${branch.id}: [shell] ${annotateOutputRefs(command)}`);
+					lines.push(`     branch ${branch.id}: [shell] ${command.annotated}`);
 				} else {
 					lines.push(`     branch ${branch.id}: [no-op]`);
 				}
@@ -201,7 +200,7 @@ export function dryRunWorkflow({
 		} else if (execution.kind === "workflow") {
 			const workflowPath = resolveDryRunTemplate(execution.value, resolvedArgs, results);
 			lines.push(`  ${num}. ${step.id}  [workflow]`);
-			lines.push(`     workflow: ${annotateOutputRefs(workflowPath)}`);
+			lines.push(`     workflow: ${workflowPath.annotated}`);
 			if (step.workflow_args && typeof step.workflow_args === "object") {
 				const argKeys = Object.keys(step.workflow_args);
 				if (argKeys.length) {
@@ -211,12 +210,16 @@ export function dryRunWorkflow({
 		} else if (execution.kind === "shell") {
 			const command = resolveDryRunTemplate(execution.value, resolvedArgs, results);
 			lines.push(`  ${num}. ${step.id}  [shell]`);
-			lines.push(`     run: ${annotateOutputRefs(command)}`);
+			lines.push(`     run: ${command.annotated}`);
 		} else if (execution.kind === "pipeline") {
 			const pipelineText = resolveDryRunTemplate(execution.value, resolvedArgs, results);
-			const deferred = validatePipeline(pipelineText, ctx.registry, `Workflow step ${step.id}`);
+			const deferred = validatePipeline(
+				pipelineText.text,
+				ctx.registry,
+				`Workflow step ${step.id}`,
+			);
 			lines.push(`  ${num}. ${step.id}  [pipeline]`);
-			lines.push(`     pipeline: ${annotateOutputRefs(pipelineText)}`);
+			lines.push(`     pipeline: ${pipelineText.annotated}`);
 			if (deferred) {
 				lines.push("     [command validation deferred — stage name depends on step output]");
 			}

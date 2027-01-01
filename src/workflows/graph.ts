@@ -205,9 +205,8 @@ function renderDot(nodes: GraphNode[], edges: GraphEdge[]) {
 function renderAscii(nodes: GraphNode[], edges: GraphEdge[]) {
 	const lines = ["Workflow Graph", "", "Nodes:"];
 	for (const node of nodes) {
-		lines.push(
-			`- ${node.id} [${node.type}] ${node.label.includes("\\n") ? `(${node.label.split("\\n")[1]})` : ""}`.trim(),
-		);
+		const details = node.label.slice(`${node.id}\\n`.length);
+		lines.push(`- ${node.id} [${node.type}]${details ? ` (${details})` : ""}`);
 	}
 	lines.push("", "Edges:");
 	for (const edge of edges) {

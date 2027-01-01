@@ -1,24 +1,50 @@
 import { isDeepStrictEqual } from "node:util";
 import type { WorkflowStepResult } from "./types.js";
 
+const COERCED_OBJECT_ARGS = Symbol("lobster.coercedObjectArgs");
+
+export function keepCoercedObjectArgs(args: Record<string, unknown>) {
+	Object.defineProperty(args, COERCED_OBJECT_ARGS, { value: true });
+}
+
 export function resolveTemplate(
 	input: string,
 	args: Record<string, unknown>,
 	results: Record<string, WorkflowStepResult>,
 ) {
-	const withArgs = resolveArgsTemplate(input, args);
-	return resolveStepRefs(withArgs, results);
+	return resolveArgsTemplate(input, args, (text) => resolveStepRefs(text, results));
 }
 
-export function resolveArgsTemplate(input: string, args: Record<string, unknown>) {
-	return input.replace(/\$\{([A-Za-z0-9_-]+)\}/g, (match, key) => {
-		if (Object.hasOwn(args, key)) return renderArgValue(args[key]);
-		return match;
-	});
+export function resolveArgsTemplate(
+	input: string,
+	args: Record<string, unknown>,
+	resolveText: (text: string) => string = (text) => text,
+) {
+	let output = "";
+	let text = "";
+	let end = 0;
+	for (const match of input.matchAll(/\$\{([A-Za-z0-9_-]+)\}/g)) {
+		const [placeholder, key] = match;
+		text += input.slice(end, match.index);
+		end = match.index + placeholder.length;
+		if (!Object.hasOwn(args, key)) {
+			text += placeholder;
+		} else if (isJsonArg(args, key)) {
+			output += resolveText(text) + renderArg(args, key);
+			text = "";
+		} else {
+			text += renderArg(args, key);
+		}
+	}
+	return output + resolveText(text + input.slice(end));
 }
 
-export function renderArgValue(value: unknown): string {
-	return containsPlainObject(value) ? JSON.stringify(value) : String(value);
+export function renderArg(args: Record<string, unknown>, key: string): string {
+	return isJsonArg(args, key) ? JSON.stringify(args[key]) : String(args[key]);
+}
+
+function isJsonArg(args: Record<string, unknown>, key: string): boolean {
+	return !Object.hasOwn(args, COERCED_OBJECT_ARGS) && containsPlainObject(args[key]);
 }
 
 function containsPlainObject(value: unknown): boolean {

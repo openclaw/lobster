@@ -8,7 +8,7 @@ import {
 	resolveWorkflowStepArgs,
 } from "./values.js";
 import { loadWorkflowFile, getStepExecution, isApprovalStep, isInputStep } from "./load.js";
-import { evaluateCondition, resolveTemplate } from "./expressions.js";
+import { evaluateCondition, keepCoercedObjectArgs, resolveTemplate } from "./expressions.js";
 import type {
 	WorkflowFile,
 	ParallelBranch,
@@ -81,6 +81,7 @@ type RunContext = {
 	llmAdapters?: Record<string, any>;
 	dryRun?: boolean;
 	_activeWorkflows?: Set<string>;
+	_coerceObjectArgs?: boolean;
 	_llmSpendLedger?: LlmSpendLedger;
 	_onResumeStateResolved?: (stateKey: string) => void;
 	_onExecutionStarted?: () => void | Promise<void>;
@@ -147,6 +148,7 @@ type WorkflowResumeState = {
 	resumeAtIndex: number;
 	steps: Record<string, WorkflowStepResult>;
 	args: Record<string, unknown>;
+	objectArgsAsJson?: boolean;
 	approvalStepId?: string;
 	approvalIdentity?: WorkflowApprovalIdentity;
 	inputStepId?: string;
@@ -351,6 +353,11 @@ export async function runWorkflowFile({
 	try {
 		const workflow = await loadWorkflowFile(resolvedFilePath);
 		const resolvedArgs = resolveWorkflowArgs(workflow.args, args ?? resumeState?.args);
+		const coerceObjectArgs =
+			ctx._coerceObjectArgs ??
+			(resumeState !== null &&
+				!("objectArgsAsJson" in resumeState && resumeState.objectArgsAsJson === true));
+		if (coerceObjectArgs) keepCoercedObjectArgs(resolvedArgs);
 		const steps = workflow.steps;
 		const stepIndexById = new Map(steps.map((step, idx) => [step.id, idx]));
 		const results: Record<string, WorkflowStepResult> = resumeState?.steps
@@ -485,6 +492,7 @@ export async function runWorkflowFile({
 					resumeAtIndex,
 					steps: results,
 					args: resolvedArgs,
+					...(coerceObjectArgs ? null : { objectArgsAsJson: true }),
 					...gate,
 					...(costTracker.hasUsage() ? { cost: costTracker.getSummary() } : null),
 					...(outstanding.length ? { llmSpend: outstanding } : null),
@@ -922,6 +930,7 @@ export async function runWorkflowFile({
 								cwd,
 								signal: stepSignal,
 								_activeWorkflows: childActive,
+								_coerceObjectArgs: coerceObjectArgs,
 								_llmSpendLedger: stepScopedLedger(llmSpendLedger, step.id),
 								_onExecutionStarted: async () => {
 									await markExecutionStarted(stepSignal);
