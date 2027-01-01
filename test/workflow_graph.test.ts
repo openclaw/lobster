@@ -166,3 +166,32 @@ test("graph help takes precedence over missing option values", () => {
 		assert.match(result.stdout, /--format\s+Output format/);
 	}
 });
+
+test("cli graph truncates labels without splitting Unicode surrogate pairs", async (t) => {
+	const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), "lobster-graph-unicode-"));
+	t.after(() => fsp.rm(tmpDir, { recursive: true, force: true }));
+	const filePath = path.join(tmpDir, "workflow.lobster");
+	const workflow = [
+		"steps:",
+		"  - id: source",
+		'    run: "true"',
+		"  - id: split",
+		`    run: ${JSON.stringify(`${"x".repeat(73)}😀tail`)}`,
+		`    when: ${JSON.stringify(`$source.x ${"x".repeat(52)}😀tail`)}`,
+		"  - id: complete",
+		`    run: ${JSON.stringify(`${"x".repeat(72)}😀tail`)}`,
+		"  - id: ascii",
+		`    run: ${JSON.stringify(`${"x".repeat(75)}tail`)}`,
+	].join("\n");
+
+	await fsp.writeFile(filePath, workflow, "utf8");
+
+	const result = runCli(["graph", "--file", filePath]);
+	assert.equal(result.status, 0, `stderr=${result.stderr}`);
+	assert.ok(result.stdout.includes('source["source\\nrun: true"]'));
+	assert.ok(result.stdout.includes(`run: ${"x".repeat(73)}…`));
+	assert.ok(result.stdout.includes(`when: $source.x ${"x".repeat(52)}…`));
+	assert.ok(result.stdout.includes(`run: ${"x".repeat(72)}😀…`));
+	assert.ok(result.stdout.includes(`run: ${"x".repeat(74)}…`));
+	assert.doesNotMatch(result.stdout, /\uFFFD/);
+});
