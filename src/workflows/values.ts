@@ -1,5 +1,6 @@
 import type { WorkflowFile, WorkflowStep, WorkflowStepResult } from "./types.js";
 import {
+	renderArgValue,
 	resolveArgsTemplate,
 	resolveTemplate,
 	parseStepRef,
@@ -42,7 +43,7 @@ export function mergeEnv(
 	for (const [key, value] of Object.entries(args ?? {})) {
 		const normalized = normalizeArgEnvKey(key);
 		if (!normalized) continue;
-		env[`LOBSTER_ARG_${normalized}`] = String(value);
+		env[`LOBSTER_ARG_${normalized}`] = renderArgValue(value);
 	}
 
 	const apply = (source?: Record<string, string>) => {

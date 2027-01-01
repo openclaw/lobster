@@ -388,6 +388,9 @@ For anything that may contain quotes, `$`, backticks, or newlines, prefer env va
 - every resolved workflow arg is exposed as `LOBSTER_ARG_<NAME>` (uppercased, non-alnum → `_`)
 - the full args object is also available as `LOBSTER_ARGS_JSON`
 
+An arg that is an object, or an array holding one, is written as JSON in both
+places. Other arrays are joined with commas: `["a", "b"]` becomes `a,b`.
+
 Example:
 
 ```yaml

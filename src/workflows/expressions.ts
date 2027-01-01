@@ -12,9 +12,20 @@ export function resolveTemplate(
 
 export function resolveArgsTemplate(input: string, args: Record<string, unknown>) {
 	return input.replace(/\$\{([A-Za-z0-9_-]+)\}/g, (match, key) => {
-		if (Object.hasOwn(args, key)) return String(args[key]);
+		if (Object.hasOwn(args, key)) return renderArgValue(args[key]);
 		return match;
 	});
+}
+
+export function renderArgValue(value: unknown): string {
+	return containsPlainObject(value) ? JSON.stringify(value) : String(value);
+}
+
+function containsPlainObject(value: unknown): boolean {
+	if (Array.isArray(value)) return value.some(containsPlainObject);
+	if (value === null || typeof value !== "object") return false;
+	const prototype = Object.getPrototypeOf(value);
+	return prototype === null || prototype === Object.prototype;
 }
 
 function resolveStepRefs(input: string, results: Record<string, WorkflowStepResult>) {
