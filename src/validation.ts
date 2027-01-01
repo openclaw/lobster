@@ -21,6 +21,10 @@ export function withSchemaCompiler<T>(compiler: SchemaCompiler, callback: () => 
 	return compilerScope.run(compiler, callback);
 }
 
+export function hasSchemaCompiler(): boolean {
+	return compilerScope.getStore() !== undefined;
+}
+
 function invalidResult(result: unknown, message: string): never {
 	if (isPromise(result)) void result.catch(() => {});
 	throw new TypeError(message);

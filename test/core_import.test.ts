@@ -1,9 +1,15 @@
 import test from "node:test";
 import { execFile } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { promisify } from "node:util";
 
-test("core imports and validates LLM calls without string code generation", async () => {
-	async function check() {
+test("core imports and validates LLM calls without string code generation", async (t) => {
+	const state = await mkdtemp(join(tmpdir(), "lobster-host-validation-"));
+	t.after(() => rm(state, { recursive: true, force: true }));
+
+	async function check(dir: string) {
 		const assert: typeof import("node:assert/strict") = (await import("node:assert/strict"))
 			.default;
 		const packageName = "@clawdbot/lobster/core";
@@ -24,7 +30,7 @@ test("core imports and validates LLM calls without string code generation", asyn
 					...extra,
 				},
 				ctx: {
-					env: {},
+					env: { LOBSTER_STATE_DIR: dir, LOBSTER_CACHE_DIR: dir },
 					registry,
 					llmAdapters: {
 						pi: {
@@ -39,7 +45,10 @@ test("core imports and validates LLM calls without string code generation", asyn
 			});
 
 		await assert.rejects(
-			run({ "artifacts-json": '[{"text":7,"role":false}]' }),
+			withSchemaCompiler(
+				() => assert.fail("compiled an output schema before validating the payload"),
+				() => run({ "artifacts-json": '[{"text":7,"role":false}]', "output-schema": "{}" }),
+			),
 			/payload invalid: data\/artifacts\/0\/role must be string, data\/artifacts\/0\/text must be string/,
 		);
 		assert.equal(calls, 0);
@@ -51,7 +60,8 @@ test("core imports and validates LLM calls without string code generation", asyn
 		for await (const item of result.output) items.push(item);
 		assert.deepEqual(items[0].output.data, { answer: "YES" });
 
-		if (!process.execArgv.includes("--disallow-code-generation-from-strings")) {
+		const restricted = process.execArgv.includes("--disallow-code-generation-from-strings");
+		if (!restricted) {
 			const args = {
 				"output-schema": JSON.stringify({
 					type: "object",
@@ -90,38 +100,47 @@ test("core imports and validates LLM calls without string code generation", asyn
 		response.result.output.data.answer = "YES";
 		await withSchemaCompiler(compile, () => run(outputArgs));
 
-		const fs = await import("node:fs/promises");
-		const { tmpdir } = await import("node:os");
-		const { join } = await import("node:path");
-		const state = await fs.mkdtemp(join(tmpdir(), "lobster-host-validation-"));
-		try {
-			const ctx = { env: { LOBSTER_STATE_DIR: state } };
-			const pipeline = `ask --schema '${JSON.stringify(schema)}'`;
-			const first = await withSchemaCompiler(compile, () => runToolRequest({ pipeline, ctx }));
-			assert.equal(first.status, "needs_input");
-			const token = first.requiresInput.resumeToken;
-			const resume = (answer: string) =>
-				withSchemaCompiler(compile, () => resumeToolRequest({ token, response: { answer }, ctx }));
-			const rejected = await resume("no");
-			assert.equal(rejected.ok, false);
-			assert.match(rejected.error.message, /schema validation.*expected YES/);
-			const accepted = await resume("YES");
-			assert.equal(accepted.status, "ok");
-			assert.deepEqual(accepted.output, [{ answer: "YES" }]);
-			assert.equal(scopes.size, 2);
-			assert.deepEqual(modes, [
-				[true, true],
-				[false, false],
-			]);
-		} finally {
-			await fs.rm(state, { recursive: true, force: true });
+		const ctx = { env: { LOBSTER_STATE_DIR: dir } };
+		const pipeline = `ask --schema '${JSON.stringify(schema)}'`;
+		const first = await withSchemaCompiler(compile, () => runToolRequest({ pipeline, ctx }));
+		assert.equal(first.status, "needs_input");
+		const token = first.requiresInput.resumeToken;
+		const resume = (answer: string) =>
+			withSchemaCompiler(compile, () => resumeToolRequest({ token, response: { answer }, ctx }));
+		const rejected = await resume("no");
+		assert.equal(rejected.ok, false);
+		assert.match(rejected.error.message, /schema validation.*expected YES/);
+		const accepted = await resume("YES");
+		assert.equal(accepted.status, "ok");
+		assert.deepEqual(accepted.output, [{ answer: "YES" }]);
+		assert.equal(scopes.size, 2);
+		assert.deepEqual(modes, [
+			[true, true],
+			[false, false],
+		]);
+
+		response = { ok: true, result: { output: { data: 7 } } };
+		for (const source of ["run_state", "cache"]) {
+			const before = calls;
+			const saved = await run({
+				prompt: source,
+				"output-schema": '{"type":"integer"}',
+				"state-key": source === "run_state" ? "saved" : "",
+				"disable-cache": source === "run_state",
+			});
+			const replay = [];
+			for await (const item of saved.output) replay.push(item);
+			assert.equal(replay[0].output.data, 7);
+			assert.equal(replay[0].source, restricted ? source : "test");
+			assert.equal(calls - before, restricted ? 0 : 1);
 		}
 	}
 
+	const program = `await (${check.toString()})(process.argv[1]);`;
 	for (const flags of [[], ["--disallow-code-generation-from-strings"]]) {
 		await promisify(execFile)(
 			process.execPath,
-			[...flags, "--input-type=module", "--eval", `await (${check.toString()})();`],
+			[...flags, "--input-type=module", "--eval", program, state],
 			{ cwd: new URL("../..", import.meta.url) },
 		);
 	}

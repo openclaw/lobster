@@ -138,9 +138,11 @@ each validation scope. Use the opaque `scope` object to separate schema
 registries. LLM output validation collects all errors and can reuse registered
 schema IDs. Input validation reports the first error and allows repeated IDs.
 Use a separate compiler function for each independent registry or policy.
-Lobster validates saved LLM output against the active schema before replay.
-If neither run state nor the file cache has a valid answer, it calls the adapter.
-Outside the callback's async context, Lobster uses its default Ajv compiler.
+
+With a host compiler, Lobster checks saved LLM output against the current
+schema before replay. If neither run state nor the file cache has a valid
+answer, it calls the adapter. Outside the callback's async context, Lobster
+replays matching answers without compiling and uses Ajv for new output.
 
 ## Monitor a GitHub pull request
 

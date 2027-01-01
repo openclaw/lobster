@@ -17,7 +17,7 @@ import {
 	withFileLock,
 	writeFileAtomic,
 } from "../../state/store.js";
-import { createCompileCached, type SchemaValidator } from "../../validation.js";
+import { createCompileCached, hasSchemaCompiler, type SchemaValidator } from "../../validation.js";
 import type { LobsterCommand } from "../types.js";
 import { httpResponseLimitFromEnv, readResponseTextCapped } from "../../read_response_text.js";
 
@@ -297,17 +297,18 @@ async function runLlmInvoke({
 		maxOutputTokens,
 	});
 
-	const validator = userOutputSchema ? compileCachedLocal(userOutputSchema) : null;
-	const accepts = (items: NormalizedInvocationItem[]) =>
-		!validator ||
-		(items.length > 0 &&
-			items.every((item) => item?.output && validator(item.output.data ?? null)));
+	const accepts = (items: NormalizedInvocationItem[], validator: SchemaValidator) =>
+		items.length > 0 && items.every((item) => item?.output && validator(item.output.data ?? null));
 	const replay = (entry: Pick<CacheEntry, "items"> | null, source: "run_state" | "cache") => {
 		throwIfCancelled(signal);
 		if (!entry) return null;
-		const valid = accepts(entry.items);
-		throwIfCancelled(signal);
-		if (!valid) return null;
+		// A host policy can change between runs. Native replay needs neither code generation
+		// nor the original process's registry of referenced schemas.
+		if (userOutputSchema && hasSchemaCompiler()) {
+			const valid = accepts(entry.items, compileCachedLocal(userOutputSchema));
+			throwIfCancelled(signal);
+			if (!valid) return null;
+		}
 		const provenance: LlmProvenance = { cacheKey, replayed: true };
 		return {
 			output: streamOf(
@@ -346,6 +347,7 @@ async function runLlmInvoke({
 		throw new Error(`${config.name} payload invalid: ${ajv.errorsText(validatePayload.errors)}`);
 	}
 
+	const validator = userOutputSchema ? compileCachedLocal(userOutputSchema) : null;
 	let attempt = 0;
 	let lastValidationErrors: string[] = [];
 
@@ -404,7 +406,7 @@ async function runLlmInvoke({
 		for (const item of normalized) markLlmItem(item, live);
 		// Rejected attempts and failed cache writes can still incur provider charges.
 		recordLiveCharge(ctx, cacheKey, normalized[0]);
-		if (accepts(normalized)) {
+		if (!validator || accepts(normalized, validator)) {
 			ctx.signal?.throwIfAborted();
 			await persistOutputs({
 				env,
