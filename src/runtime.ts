@@ -1,3 +1,4 @@
+import { execCommand } from "./commands/stdlib/exec.js";
 import { streamOf } from "./streams.js";
 import { createJsonRenderer } from "./renderers/json.js";
 import type { LlmSpendLedger } from "./core/llm_accounting.js";
@@ -162,7 +163,13 @@ export async function runPipeline({
 		try {
 			assertInvocationCurrent?.();
 			if (command.meta?.resumeSafeBeforeInput !== true) onUnsafeCommandDispatch?.();
-			result = await command.run({ input: inputTracker.iterable, args: stage.args, ctx: stageCtx });
+			result = await command.run({
+				input: inputTracker.iterable,
+				args: stage.args,
+				// A host's own exec, or its wrapper around this one, keeps control of args.
+				...(command === execCommand && { execArgs: stage.execArgs }),
+				ctx: stageCtx,
+			});
 		} catch (err) {
 			await finishStage({ assertResume: false, suppressCloseErrors: true });
 			if (haltForInputRequest(err)) break;
@@ -258,7 +265,8 @@ function dryRunPipeline({
 		if (!command) {
 			throw new Error(`Unknown command: ${stage.name}`);
 		}
-		const formattedArgs = stage.args ? formatStageArgs(stage.args) : "";
+		const args = previewArgs(command, stage);
+		const formattedArgs = args ? formatStageArgs(args) : "";
 		const argsStr = formattedArgs ? `  args: ${formattedArgs}` : "";
 		lines.push(`  ${idx + 1}. ${stage.name}${argsStr}`);
 	}
@@ -274,6 +282,13 @@ function dryRunPipeline({
 		haltedAt: null,
 		executionStarted: false,
 	};
+}
+
+/** Only built-in exec reads execArgs, so a replacement handler is shown its own arguments. */
+function previewArgs(command: unknown, stage: any) {
+	if (command !== execCommand || !stage.execArgs) return stage.args;
+	const { "": direct, ...args } = stage.execArgs;
+	return direct === true ? { ...args, _: ["--", ...args._] } : args;
 }
 
 function formatStageArgs(args: Record<string, unknown>) {

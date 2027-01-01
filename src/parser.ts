@@ -1,5 +1,7 @@
+import { isDeepStrictEqual } from "node:util";
 import { requireOptionValue } from "./commands/stdlib/option_value.js";
 import { tokenizeCommand } from "./command_tokens.js";
+import { isShellLine } from "./shell.js";
 
 function splitPipes(input) {
 	const parts = [];
@@ -87,10 +89,58 @@ const scopedOptions = new Map<string, readonly string[]>([
 	["llm_task.invoke", llmOptions],
 ]);
 
-function parseArgs(tokens: string[], command: string) {
+const execOptions = ["json", "shell", "stdin"];
+type ExecArgs = { _: string[]; shell?: string | true };
+
+/**
+ * Reads an exec stage the way built-in exec runs it: its own options, and the command in execArgs._.
+ * A -- before the command is kept as the option "", as in args. args stays what it always was,
+ * because replacement exec handlers and saved runs read it.
+ */
+function parseExecStage(tokens: string[]): { args: ExecArgs; execArgs?: ExecArgs } {
+	const own: string[] = [];
+	let command: string[] = [];
+	for (let i = 0; i < tokens.length; i++) {
+		const tok = tokens[i];
+		if (tok === "--") {
+			// Everything after it belongs to the command, which also gets a -- that follows its name.
+			if (command.length === 0) own.push(tok);
+			command.push(...tokens.slice(command.length === 0 ? i + 1 : i));
+			break;
+		}
+		const name = /^--([^=]*)/.exec(tok)?.[1];
+		if (name === undefined || (command.length > 0 && !execOptions.includes(name))) {
+			command.push(tok);
+			continue;
+		}
+		own.push(tok);
+		const next = tokens[i + 1];
+		if (!tok.includes("=") && name !== "json" && next !== undefined && !next.startsWith("--")) {
+			own.push(next);
+			i++;
+		}
+	}
+	const positional = parseArgs(tokens, "exec", true);
+	let args = positional;
+	try {
+		args = parseArgs(tokens, "exec");
+	} catch {
+		// A word after --_ has always crashed that parser, so no saved run or handler expects a result.
+	}
+	const options: ExecArgs = parseArgs(own, "exec");
+	const direct = own.at(-1) === "--";
+	// A shell line ignores the words after it.
+	if (options.shell || (!direct && isShellLine(positional._))) command = command.slice(0, 1);
+	const execArgs = { ...options, _: command };
+	return isDeepStrictEqual(args, execArgs) ? { args } : { args, execArgs };
+}
+
+function parseArgs(tokens: string[], command: string, keepPositionals = false) {
 	const args = { _: [] as string[] };
 	const scoped = scopedOptions.get(command);
 	function assign(key: string, value: string | true) {
+		// Saved runs and replacement exec handlers still see --_ replace the positional arguments.
+		if (keepPositionals && key === "_") return;
 		// Validate every occurrence before a later flag can overwrite it.
 		if (scoped?.includes(key)) requireOptionValue(command, key, value);
 		if (key === "account" && (command === "gog.gmail.search" || command === "gog.gmail.send")) {
@@ -137,7 +187,8 @@ function parseArgs(tokens: string[], command: string) {
 	return args;
 }
 
-export function parsePipeline(input) {
+/** legacyExec reads exec stages as releases that dropped the command's options did. */
+export function parsePipeline(input, { legacyExec = false } = {}) {
 	const stages = splitPipes(input);
 	if (stages.length === 0) throw new Error("Empty pipeline");
 
@@ -145,7 +196,9 @@ export function parsePipeline(input) {
 		const tokens = tokenizeCommand(stage);
 		if (tokens.length === 0) throw new Error("Empty command stage");
 		const name = tokens[0];
-		const args = parseArgs(tokens.slice(1), name);
-		return { name, args, raw: stage };
+		const rest = tokens.slice(1);
+		const parsed: { args: ExecArgs; execArgs?: ExecArgs } =
+			name === "exec" && !legacyExec ? parseExecStage(rest) : { args: parseArgs(rest, name) };
+		return { name, ...parsed, raw: stage };
 	});
 }

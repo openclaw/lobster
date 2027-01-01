@@ -21,15 +21,21 @@ function dryRunStdinNote(stdin: unknown): string | null {
 	return outputRef.test(text) ? annotateOutputRefs(text) : null;
 }
 
+type DryRunContext = {
+	stderr: NodeJS.WritableStream;
+	registry?: { get: (name: string) => unknown };
+	_dropExecOptions?: boolean;
+};
+
 function validatePipeline(
 	text: string,
-	registry: { get: (name: string) => unknown } | undefined,
+	{ registry, _dropExecOptions: legacyExec }: DryRunContext,
 	label: string,
 	unknownCommand = "pipeline references unknown command",
 ) {
 	if (!registry) throw new Error(`${label} requires a command registry for pipeline execution`);
 	let deferred = false;
-	for (const stage of parsePipeline(text)) {
+	for (const stage of parsePipeline(text, { legacyExec })) {
 		if (outputRef.test(stage.name)) deferred = true;
 		else if (!registry.get(stage.name))
 			throw new Error(`${label} ${unknownCommand}: ${stage.name}`);
@@ -77,7 +83,7 @@ export function dryRunWorkflow({
 	resolvedArgs: Record<string, unknown>;
 	results: Record<string, WorkflowStepResult>;
 	startIndex: number;
-	ctx: { stderr: NodeJS.WritableStream; registry?: { get: (name: string) => unknown } };
+	ctx: DryRunContext;
 }): WorkflowRunResult {
 	const lines: string[] = [];
 	const totalSteps = steps.length - startIndex;
@@ -150,7 +156,7 @@ export function dryRunWorkflow({
 					);
 					validatePipeline(
 						pipelineText,
-						ctx.registry,
+						ctx,
 						`Workflow step ${step.id} for_each sub-step ${sub.id}`,
 						"pipeline: unknown command",
 					);
@@ -188,7 +194,7 @@ export function dryRunWorkflow({
 				const branchShell = typeof branch.run === "string" ? branch.run : branch.command;
 				if (typeof branch.pipeline === "string" && branch.pipeline.trim()) {
 					const pipelineText = resolveDryRunTemplate(branch.pipeline, resolvedArgs, results);
-					validatePipeline(pipelineText, ctx.registry, `Parallel branch ${branch.id}`);
+					validatePipeline(pipelineText, ctx, `Parallel branch ${branch.id}`);
 					lines.push(`     branch ${branch.id}: [pipeline] ${annotateOutputRefs(pipelineText)}`);
 				} else if (typeof branchShell === "string" && branchShell.trim()) {
 					const command = resolveDryRunTemplate(branchShell, resolvedArgs, results);
@@ -214,7 +220,7 @@ export function dryRunWorkflow({
 			lines.push(`     run: ${annotateOutputRefs(command)}`);
 		} else if (execution.kind === "pipeline") {
 			const pipelineText = resolveDryRunTemplate(execution.value, resolvedArgs, results);
-			const deferred = validatePipeline(pipelineText, ctx.registry, `Workflow step ${step.id}`);
+			const deferred = validatePipeline(pipelineText, ctx, `Workflow step ${step.id}`);
 			lines.push(`  ${num}. ${step.id}  [pipeline]`);
 			lines.push(`     pipeline: ${annotateOutputRefs(pipelineText)}`);
 			if (deferred) {

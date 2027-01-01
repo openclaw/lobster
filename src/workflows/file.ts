@@ -24,6 +24,7 @@ import { isDeepStrictEqual } from "node:util";
 import { PassThrough } from "node:stream";
 
 import { parsePipeline } from "../parser.js";
+import type { PipelineResumeState } from "../pipeline_resume_state.js";
 import { runPipeline } from "../runtime.js";
 import { decodeToken } from "../token.js";
 import { completeCheckpoint, isStoredPipeline, publishCheckpoint } from "../state/checkpoint.js";
@@ -81,6 +82,7 @@ type RunContext = {
 	llmAdapters?: Record<string, any>;
 	dryRun?: boolean;
 	_activeWorkflows?: Set<string>;
+	_dropExecOptions?: boolean;
 	_llmSpendLedger?: LlmSpendLedger;
 	_onResumeStateResolved?: (stateKey: string) => void;
 	_onExecutionStarted?: () => void | Promise<void>;
@@ -161,12 +163,14 @@ type WorkflowResumeState = {
 	// Calls it had already billed, so the run that resumes can tell a copy of one of them from a
 	// call nobody has paid for. `cost` is the money; this is what the money was for.
 	llmBilled?: LlmOutstandingCharge[];
+	// Absent when a release that dropped the options of exec commands started the run.
+	passExecOptions?: boolean;
 	supersededResumeStateKeys?: string[];
 	createdAt: string;
 };
 
 type WorkflowPipelineInputResumeState = {
-	pipeline: Array<{ name: string; args: Record<string, unknown>; raw: string }>;
+	pipeline: PipelineResumeState["pipeline"];
 	resumeAtIndex: number;
 	items: unknown[];
 	commandInput: CommandInputState;
@@ -251,6 +255,10 @@ export async function runWorkflowFile({
 	const resumeState = resume?.stateKey
 		? await loadWorkflowResumeState(ctx.env, consumedResumeStateKey ?? resume.stateKey, ctx.signal)
 		: (resume ?? null);
+	// Finish a paused run with the command arguments it was started with.
+	if (resumeState && !("passExecOptions" in resumeState && resumeState.passExecOptions)) {
+		ctx = { ...ctx, _dropExecOptions: true };
+	}
 	let resumedUnsafeDispatchStarted = false;
 	let resumeStateConsumed = false;
 	let resumeStateClaimId: string | undefined;
@@ -485,6 +493,7 @@ export async function runWorkflowFile({
 					resumeAtIndex,
 					steps: results,
 					args: resolvedArgs,
+					...(ctx._dropExecOptions ? null : { passExecOptions: true }),
 					...gate,
 					...(costTracker.hasUsage() ? { cost: costTracker.getSummary() } : null),
 					...(outstanding.length ? { llmSpend: outstanding } : null),
@@ -1902,7 +1911,7 @@ async function runPipelineStep({
 }) {
 	let pipeline;
 	try {
-		const currentPipeline = parsePipeline(pipelineText);
+		const currentPipeline = parsePipeline(pipelineText, { legacyExec: ctx._dropExecOptions });
 		if (resume) {
 			if (!isDeepStrictEqual(currentPipeline, resume.pipelineInput.pipeline)) {
 				throw new RequestInputResumeError("workflow pipeline changed since input request");

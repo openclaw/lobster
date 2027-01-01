@@ -1,5 +1,6 @@
 import { drain, streamOf } from "../../streams.js";
 import { runAbortableProcess } from "../../abortable_process.js";
+import { isShellLine } from "../../shell.js";
 
 export const execCommand = {
 	name: "exec",
@@ -32,19 +33,28 @@ export const execCommand = {
 			`  exec <command...>\n` +
 			`  exec --stdin raw|json|jsonl <command...>\n` +
 			`  exec --json <command...>\n` +
-			`  exec --shell "<command line>"\n\n` +
+			`  exec --shell "<command line>"\n` +
+			`  exec -- <command...>\n\n` +
 			`Notes:\n` +
+			`  - Other options after the command are passed to it unchanged.\n` +
+			`  - --json, --stdin and --shell belong to exec, before or after the command.\n` +
+			`  - After --, they belong to the command too. A -- after the command is passed to it.\n` +
+			`  - A command after a leading -- does not use the system shell, even if it contains spaces.\n` +
+			`  - On the command line, quote the pipeline: lobster run 'exec -- node --help'\n` +
 			`  - With --json, parses stdout as JSON (single value).\n` +
 			`  - With --stdin, writes pipeline input to stdin.\n` +
-			`  - With --shell (or a single arg containing spaces), runs via the system shell.\n`
+			`  - With --shell (or a single arg containing spaces), runs via the system shell.\n` +
+			`    Put the command's options inside that line; any other words are ignored, also after --.\n` +
+			`  - exec --shell "" -- <command...> runs the command, because the shell line is empty.\n`
 		);
 	},
-	async run({ input, args, ctx }) {
+	async run({ input, args: stageArgs, execArgs = undefined, ctx }) {
+		const args = execArgs ?? stageArgs;
 		const cmd = args._ ?? [];
 		const cwd = ctx?.cwd ?? process.cwd();
 
 		const shellLine = typeof args.shell === "string" ? args.shell : null;
-		const useShell = Boolean(args.shell) || (cmd.length === 1 && /\s/.test(cmd[0]));
+		const useShell = Boolean(args.shell) || (execArgs?.[""] !== true && isShellLine(cmd));
 		const stdinMode = typeof args.stdin === "string" ? String(args.stdin).toLowerCase() : null;
 
 		if (!cmd.length && !shellLine) throw new Error("exec requires a command");
