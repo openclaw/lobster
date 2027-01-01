@@ -5,10 +5,10 @@ import path from "node:path";
 import { promises as fsp } from "node:fs";
 import { createHash } from "node:crypto";
 import { Ajv } from "ajv";
-import type { ErrorObject } from "ajv";
 import { validatePayload, validateResponseEnvelope } from "./llm_invoke.validators.cjs";
 
 import {
+	defaultStateDir,
 	diffAndStore,
 	ensureDirectory,
 	atomicWriteWasPublished,
@@ -18,7 +18,7 @@ import {
 	withFileLock,
 	writeFileAtomic,
 } from "../../state/store.js";
-import { createCompileCached } from "../../validation.js";
+import { createCompileCached, hasSchemaCompiler, type SchemaValidator } from "../../validation.js";
 import type { LobsterCommand } from "../types.js";
 import { httpResponseLimitFromEnv, readResponseTextCapped } from "../../read_response_text.js";
 
@@ -287,7 +287,7 @@ async function runLlmInvoke({
 
 	const normalizedArtifacts = [...inputArtifacts, ...providedArtifacts].map(normalizeArtifact);
 	const artifactHashes = normalizedArtifacts.map(hashArtifact);
-	const cacheKey = computeCacheKey({
+	const nativeKey = computeCacheKey({
 		provider,
 		prompt,
 		model,
@@ -298,36 +298,50 @@ async function runLlmInvoke({
 		maxOutputTokens,
 	});
 
-	if (stateKey && !forceRefresh) {
-		const stored = await readReusableLlmState(env, stateKey, ctx.signal);
-		// Reading run state is I/O of unbounded duration; a signal that aborted
-		// during it must not be overtaken by the replay below.
+	const hostSchema = hasSchemaCompiler() ? userOutputSchema : null;
+	const native = { cacheKey: nativeKey, stateEnv: env };
+	const target = hostSchema
+		? {
+				cacheKey: `host-${nativeKey}`,
+				stateEnv: { LOBSTER_STATE_DIR: path.join(defaultStateDir(env), "llm-host") },
+			}
+		: native;
+	const accepts = (items: NormalizedInvocationItem[], validator: SchemaValidator) =>
+		items.length > 0 && items.every((item) => item?.output && validator(item.output.data ?? null));
+	const replay = (
+		entry: Pick<CacheEntry, "cacheKey" | "items"> | null,
+		source: "run_state" | "cache",
+	) => {
 		throwIfCancelled(signal);
-		const reused = pickReusableState(stored, cacheKey, config.name);
-		if (reused) {
-			const replay: LlmProvenance = { cacheKey, replayed: true };
-			return {
-				output: streamOf(
-					reused.items.map((item) =>
-						markLlmItem({ ...item, source: "run_state", cached: true, replayed: true }, replay),
-					),
-				),
-			};
+		if (!entry) return null;
+		if (hostSchema) {
+			const valid = accepts(entry.items, compileCachedLocal(hostSchema));
+			throwIfCancelled(signal);
+			if (!valid) return null;
 		}
-	}
-
-	if (!disableCache && !forceRefresh) {
-		const cache = await readCacheEntry(env, cacheKey, config.name, ctx.signal);
-		throwIfCancelled(signal);
-		if (cache) {
-			const replay: LlmProvenance = { cacheKey, replayed: true };
-			return {
-				output: streamOf(
-					cache.items.map((item) =>
-						markLlmItem({ ...item, source: "cache", cached: true, replayed: true }, replay),
-					),
+		const provenance: LlmProvenance = { cacheKey: entry.cacheKey, replayed: true };
+		return {
+			output: streamOf(
+				entry.items.map((item) =>
+					markLlmItem({ ...item, source, cached: true, replayed: true }, provenance),
 				),
-			};
+			),
+		};
+	};
+
+	if (!forceRefresh) {
+		for (const { cacheKey, stateEnv } of hostSchema ? [target, native] : [native]) {
+			if (stateKey) {
+				const stored = await readReusableLlmState(stateEnv, stateKey, signal);
+				const result = replay(pickReusableState(stored, cacheKey, config.name), "run_state");
+				if (result) return result;
+			}
+
+			if (!disableCache) {
+				const cache = await readCacheEntry(env, cacheKey, config.name, signal);
+				const result = replay(cache, "cache");
+				if (result) return result;
+			}
 		}
 	}
 
@@ -347,6 +361,7 @@ async function runLlmInvoke({
 		throw new Error(`${config.name} payload invalid: ${ajv.errorsText(validatePayload.errors)}`);
 	}
 
+	const { cacheKey, stateEnv } = target;
 	const validator = userOutputSchema ? compileCachedLocal(userOutputSchema) : null;
 	let attempt = 0;
 	let lastValidationErrors: string[] = [];
@@ -406,10 +421,10 @@ async function runLlmInvoke({
 		for (const item of normalized) markLlmItem(item, live);
 		// Rejected attempts and failed cache writes can still incur provider charges.
 		recordLiveCharge(ctx, cacheKey, normalized[0]);
-		if (!validator || validator(normalized[0].output.data ?? null)) {
+		if (!validator || accepts(normalized, validator)) {
 			ctx.signal?.throwIfAborted();
 			await persistOutputs({
-				env,
+				env: stateEnv,
 				stateKey,
 				cacheKey,
 				items: normalized,
@@ -905,10 +920,10 @@ function pickReusableState(stored: any, cacheKey: string, stateType: string) {
 	if (stored.type !== stateType) return null;
 	if (stored.cacheKey !== cacheKey) return null;
 	if (!Array.isArray(stored.items)) return null;
-	return { items: stored.items as NormalizedInvocationItem[] };
+	return { cacheKey, items: stored.items as NormalizedInvocationItem[] };
 }
 
-function collectAjvErrors(errors: ErrorObject[] | null | undefined) {
+function collectAjvErrors(errors: SchemaValidator["errors"]) {
 	if (!errors?.length) return [];
 	return errors.map((err) => `${err.instancePath || "/"} ${err.message ?? ""}`.trim());
 }

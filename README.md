@@ -115,6 +115,41 @@ and injected adapters must check the callback themselves after awaited preparati
 and before their own effects. The SDK does not expose this host-authority contract;
 CLI behavior is unchanged when no callback is supplied.
 
+## Validate dynamic schemas in an embedded host
+
+When your runtime disables code generation from strings, pass your own JSON
+Schema compiler to `withSchemaCompiler` from `@clawdbot/lobster/core`. Wrap
+both the initial request and each resume.
+
+```js
+import { runToolRequest, resumeToolRequest, withSchemaCompiler } from "@clawdbot/lobster/core";
+
+const run = (params) => withSchemaCompiler(compile, () => runToolRequest(params));
+const resume = (params) => withSchemaCompiler(compile, () => resumeToolRequest(params));
+```
+
+Your `compile(schema, { scope, allErrors, addUsedSchema })` function must throw
+on invalid schemas and return a synchronous validator. The validator returns
+a boolean and reports failures in `validator.errors` as entries with
+`instancePath` and `message`. Clear those errors on success.
+
+Lobster reuses validators for the same compiler and equivalent schema within
+each validation scope. Use the opaque `scope` object to separate schema
+registries. LLM output validation collects all errors and can reuse registered
+schema IDs. Input validation reports the first error and allows repeated IDs.
+Use a separate compiler function for each independent registry or policy.
+
+For LLM requests with an output schema, a host compiler can resolve the same
+schema reference differently from Ajv. Lobster saves host results separately
+from native results, under `llm-host/` in the state directory and with a
+`host-` prefix on cache keys. It checks host results first, then native
+results, validating each match with the current host compiler before replay.
+Use `--schema-version` to distinguish policies that accept the same values.
+
+Without a host compiler, Lobster replays native results without compiling
+and uses Ajv for new output. Requests without an output schema keep their
+usual storage and replay behavior.
+
 ## Monitor a GitHub pull request
 
 The built-in monitor calls `gh`, saves the PR snapshot and returns a notification when it changes. An unchanged snapshot returns a suppression marker.
