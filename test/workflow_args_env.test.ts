@@ -1,4 +1,4 @@
-import test from "node:test";
+import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { promises as fsp } from "node:fs";
 import path from "node:path";
@@ -48,6 +48,26 @@ test("workflow file exposes args as LOBSTER_ARG_* env vars (safe for quotes)", a
 	assert.deepEqual(result.output, [{ text, edge }]);
 });
 
+const childWorkflow = fsp
+	.mkdtemp(path.join(os.tmpdir(), "lobster-child-arg-"))
+	.then(async (dir) => {
+		const childPath = path.join(dir, "child.lobster");
+		await fsp.writeFile(
+			childPath,
+			JSON.stringify({
+				steps: [
+					{ id: "x", run: "echo unexpected" },
+					{
+						id: "child",
+						run: 'node -e "process.stdout.write(JSON.stringify(process.env.LOBSTER_ARG_PASSED))"',
+					},
+				],
+			}),
+		);
+		return childPath;
+	});
+after(async () => fsp.rm(path.dirname(await childWorkflow), { recursive: true, force: true }));
+
 const ticket = { id: 7, title: 'it\'s "broken"' };
 
 for (const { name, value, text } of [
@@ -67,26 +87,13 @@ for (const { name, value, text } of [
 ]) {
 	test(`LOBSTER_ARG_* rendering: ${name}`, async () => {
 		const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), "lobster-workflow-arg-value-"));
-		const childPath = path.join(tmpDir, "child.lobster");
-		await fsp.writeFile(
-			childPath,
-			JSON.stringify({
-				steps: [
-					{ id: "x", run: "echo unexpected" },
-					{
-						id: "child",
-						run: 'node -e "process.stdout.write(JSON.stringify(process.env.LOBSTER_ARG_PASSED))"',
-					},
-				],
-			}),
-		);
 		const filePath = path.join(tmpDir, "workflow.lobster");
 		await fsp.writeFile(
 			filePath,
 			JSON.stringify({
 				steps: [
 					{ id: "x", run: "echo unexpected" },
-					{ id: "child", workflow: childPath, workflow_args: { passed: value } },
+					{ id: "child", workflow: await childWorkflow, workflow_args: { passed: value } },
 					{
 						id: "both",
 						env: { CHILD: "$child.stdout" },
