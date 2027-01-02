@@ -118,3 +118,32 @@ for (const { name, value, text } of [
 		assert.deepEqual(result.output, [text, text]);
 	});
 }
+
+test("LOBSTER_ARG_* keeps the text of tagged YAML scalars", async () => {
+	const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), "lobster-workflow-arg-yaml-"));
+	const filePath = path.join(tmpDir, "workflow.lobster");
+	await fsp.writeFile(
+		filePath,
+		[
+			"args:",
+			"  blob: { default: !!binary aGVsbG8= }",
+			"  blobs: { default: [!!binary aGVsbG8=, b] }",
+			"  day: { default: !!timestamp 2026-12-31 }",
+			"steps:",
+			"  - id: show",
+			'    run: printf \'%s|%s|%s\' "$LOBSTER_ARG_BLOB" "$LOBSTER_ARG_BLOBS" "$LOBSTER_ARG_DAY"',
+			"",
+		].join("\n"),
+	);
+	const result = await runWorkflowFile({
+		filePath,
+		ctx: {
+			stdin: process.stdin,
+			stdout: process.stdout,
+			stderr: process.stderr,
+			env: { ...process.env, LOBSTER_STATE_DIR: path.join(tmpDir, "state") },
+			mode: "tool",
+		},
+	});
+	assert.deepEqual(result.output, [`hello|hello,b|${new Date("2026-12-31")}`]);
+});

@@ -61,12 +61,14 @@ export function mergeEnv(
 }
 
 function renderArgEnvValue(value: unknown): string {
-	return containsObject(value) ? JSON.stringify(value) : String(value);
+	return containsPlainObject(value) ? JSON.stringify(value) : String(value);
 }
 
-function containsObject(value: unknown): boolean {
-	if (Array.isArray(value)) return value.some(containsObject);
-	return value !== null && typeof value === "object";
+function containsPlainObject(value: unknown): boolean {
+	if (Array.isArray(value)) return value.some(containsPlainObject);
+	if (value === null || typeof value !== "object") return false;
+	const prototype = Object.getPrototypeOf(value);
+	return prototype === null || prototype === Object.prototype;
 }
 
 function normalizeArgEnvKey(key: string): string | null {
