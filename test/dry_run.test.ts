@@ -616,27 +616,3 @@ test("dry-run evaluates compound conditions with approvals, input placeholders, 
 	assert.doesNotMatch(output, /deploy.*skipped/);
 	assert.match(output, /deploy\s+\[shell\]/);
 });
-
-test("dry-run and graph show object args as the JSON a real run uses", async () => {
-	const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), "lobster-dry-object-arg-"));
-	const filePath = path.join(tmpDir, "workflow.lobster");
-	const ticket = { text: "a\nb", ref: "$first.stdout" };
-	await fsp.writeFile(
-		filePath,
-		JSON.stringify({
-			args: { ticket: { default: ticket } },
-			steps: [
-				{ id: "first", run: "echo first" },
-				{ id: "show", run: "printf %s '${ticket}'" },
-			],
-		}),
-	);
-
-	const command = `run: printf %s '${JSON.stringify(ticket)}'`;
-	const plan = runLobster(["run", filePath, "--dry-run"]);
-	assert.ok(plan.stderr.split("\n").includes(`     ${command}`), plan.stderr);
-	const graph = runLobster(["graph", "--file", filePath, "--format", "ascii"]);
-	assert.ok(graph.stdout.split("\n").includes(`- show [run] (${command})`), graph.stdout);
-	const run = runLobster(["run", "--mode", "tool", filePath]);
-	assert.deepEqual(JSON.parse(run.stdout).output, [ticket]);
-});

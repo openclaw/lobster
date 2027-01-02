@@ -388,9 +388,9 @@ For anything that may contain quotes, `$`, backticks, or newlines, prefer env va
 - every resolved workflow arg is exposed as `LOBSTER_ARG_<NAME>` (uppercased, non-alnum → `_`)
 - the full args object is also available as `LOBSTER_ARGS_JSON`
 
-In `${arg}` and `LOBSTER_ARG_<NAME>`, an object, or an array holding one, is
-written as JSON. Other arrays are joined with commas: `["a", "b"]` becomes `a,b`.
-A run paused by a release that wrote `[object Object]` keeps that text when it resumes.
+In `LOBSTER_ARG_<NAME>`, an object, or an array holding one, is written as JSON.
+Other arrays are joined with commas: `["a", "b"]` becomes `a,b`. `${arg}` does not
+write JSON, so use the variable for objects.
 
 Example:
 

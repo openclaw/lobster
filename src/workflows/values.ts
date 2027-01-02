@@ -1,6 +1,5 @@
 import type { WorkflowFile, WorkflowStep, WorkflowStepResult } from "./types.js";
 import {
-	renderArg,
 	resolveArgsTemplate,
 	resolveTemplate,
 	parseStepRef,
@@ -40,10 +39,10 @@ export function mergeEnv(
 	// without embedding raw values into the command string.
 	// Example: $LOBSTER_ARG_TEXT
 	env.LOBSTER_ARGS_JSON = JSON.stringify(args ?? {});
-	for (const key of Object.keys(args ?? {})) {
+	for (const [key, value] of Object.entries(args ?? {})) {
 		const normalized = normalizeArgEnvKey(key);
 		if (!normalized) continue;
-		env[`LOBSTER_ARG_${normalized}`] = renderArg(args, key);
+		env[`LOBSTER_ARG_${normalized}`] = renderArgEnvValue(value);
 	}
 
 	const apply = (source?: Record<string, string>) => {
@@ -59,6 +58,15 @@ export function mergeEnv(
 	apply(workflowEnv);
 	apply(stepEnv);
 	return env;
+}
+
+function renderArgEnvValue(value: unknown): string {
+	return containsObject(value) ? JSON.stringify(value) : String(value);
+}
+
+function containsObject(value: unknown): boolean {
+	if (Array.isArray(value)) return value.some(containsObject);
+	return value !== null && typeof value === "object";
 }
 
 function normalizeArgEnvKey(key: string): string | null {
