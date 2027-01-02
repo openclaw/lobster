@@ -131,7 +131,8 @@ test("LOBSTER_ARG_* keeps the text of tagged YAML scalars", async () => {
 			"  day: { default: !!timestamp 2026-12-31 }",
 			"steps:",
 			"  - id: show",
-			'    run: printf \'%s|%s|%s\' "$LOBSTER_ARG_BLOB" "$LOBSTER_ARG_BLOBS" "$LOBSTER_ARG_DAY"',
+			"    run: >-",
+			`      node -e "const e = process.env; process.stdout.write([e.LOBSTER_ARG_BLOB, e.LOBSTER_ARG_BLOBS, e.LOBSTER_ARG_DAY].join('|'))"`,
 			"",
 		].join("\n"),
 	);
