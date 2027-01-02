@@ -42,7 +42,7 @@ export function mergeEnv(
 	for (const [key, value] of Object.entries(args ?? {})) {
 		const normalized = normalizeArgEnvKey(key);
 		if (!normalized) continue;
-		env[`LOBSTER_ARG_${normalized}`] = String(value);
+		env[`LOBSTER_ARG_${normalized}`] = renderArgEnvValue(value);
 	}
 
 	const apply = (source?: Record<string, string>) => {
@@ -58,6 +58,17 @@ export function mergeEnv(
 	apply(workflowEnv);
 	apply(stepEnv);
 	return env;
+}
+
+function renderArgEnvValue(value: unknown): string {
+	return containsPlainObject(value) ? JSON.stringify(value) : String(value);
+}
+
+function containsPlainObject(value: unknown): boolean {
+	if (Array.isArray(value)) return value.some(containsPlainObject);
+	if (value === null || typeof value !== "object") return false;
+	const prototype = Object.getPrototypeOf(value);
+	return prototype === null || prototype === Object.prototype;
 }
 
 function normalizeArgEnvKey(key: string): string | null {

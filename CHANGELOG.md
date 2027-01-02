@@ -29,6 +29,8 @@ All notable changes to Lobster will be documented in this file.
 
 - Reject missing or blank `--file` values in `run` and `graph` before executing or rendering a workflow, including repeated flags. Keep graph help available with incomplete options. Thanks @KrasimirKralev. #253
 
+- Write workflow args that are objects, or arrays holding objects, as JSON in `LOBSTER_ARG_*` variables instead of `[object Object]`. Thanks @KrasimirKralev.
+
 ## 2026.12.2-beta.1 - 2026-12-06
 
 **Highlights:** Refresh the beta channel with the current fixed pnpm toolchain and preview input-derived OpenClaw agent session keys.
